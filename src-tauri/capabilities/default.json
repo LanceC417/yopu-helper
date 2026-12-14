@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"有谱助手主窗口默认权限：核心 API + 文件选择对话框","identifier":"default","permissions":["core:default","dialog:allow-open"],"windows":["main"]}

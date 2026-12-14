@@ -1,0 +1,31 @@
+有谱助手（youpu-helper）
+Copyright (C) 2026 YOUPU
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证
+第 3 版（或你选择的任何更新版本）的条款重新分发和/或修改它。
+
+本程序的发布希望它能派上用场，但不提供任何担保；甚至不提供适销性或
+适用于特定用途的默示担保。详情见 GNU 通用公共许可证。
+
+你应当随本程序收到一份 GNU 通用公共许可证的副本。如果没有，请查阅：
+https://www.gnu.org/licenses/gpl-3.0.html
+
+---
+
+GNU GENERAL PUBLIC LICENSE
+Version 3, 29 June 2007
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+SPDX-License-Identifier: GPL-3.0-only
