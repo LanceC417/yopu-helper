@@ -24,6 +24,7 @@ use tauri::Manager;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -36,7 +37,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::discover_devices,
             commands::connect_wireless,
-            commands::get_oauth_url,
+            commands::open_oauth_page,
             commands::exchange_oauth_code,
             commands::has_session,
             commands::prepare_signing,

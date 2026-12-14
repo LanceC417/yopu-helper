@@ -58,8 +58,8 @@ export const api = {
   connectWireless: (address: string) =>
     invoke<DeviceInfo>("connect_wireless", { address }),
 
-  /** 拿到华为 OAuth 授权页 URL（系统浏览器打开，用户自行登录，本工具不经手密码） */
-  getOauthUrl: () => invoke<string>("get_oauth_url"),
+  /** 在系统浏览器打开华为 OAuth 授权页（本工具不经手密码） */
+  openOauthPage: () => invoke<void>("open_oauth_page"),
 
   /** 用授权回调 code 换 token，token 存入系统钥匙串 */
   exchangeOauthCode: (code: string) =>

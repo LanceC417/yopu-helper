@@ -98,10 +98,15 @@ pub async fn connect_wireless(
     hdc.connect_wireless(&address).await
 }
 
-/// 第 2 步：华为 OAuth 授权页 URL。
+/// 第 2 步：在系统浏览器打开华为 OAuth 授权页。
 #[tauri::command]
-pub fn get_oauth_url() -> AppResult<String> {
-    Ok(AgcClient::new()?.authorize_url())
+pub fn open_oauth_page(app: AppHandle) -> AppResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = AgcClient::new()?.authorize_url();
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| AppError::Other(format!("无法在系统浏览器中打开登录页：{e}")))?;
+    Ok(())
 }
 
 /// 第 2 步：用授权 code 换 token 并存入系统钥匙串。

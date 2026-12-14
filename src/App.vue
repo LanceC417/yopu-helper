@@ -68,8 +68,7 @@ async function connectWireless() {
 }
 
 async function openOauth() {
-  const url = await run(() => api.getOauthUrl());
-  if (url) window.open(url, "_blank");
+  await run(() => api.openOauthPage());
 }
 
 async function submitOauthCode() {
