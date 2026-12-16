@@ -5,46 +5,46 @@
 #include <string>
 #include <vector>
 
-extern "C" int youpu_hdc_connect(const char* key_root, const char* endpoint,
+extern "C" int yopu_hdc_connect(const char* key_root, const char* endpoint,
                                  unsigned char* output, size_t output_capacity,
                                  size_t* output_length, char* error_buffer,
                                  size_t error_capacity);
-extern "C" int youpu_hdc_install(const char* key_root, const char* target,
+extern "C" int yopu_hdc_install(const char* key_root, const char* target,
                                  const char* hap_path, unsigned char* output,
                                  size_t output_capacity, size_t* output_length,
                                  char* error_buffer, size_t error_capacity);
-extern "C" int youpu_hdc_disconnect(char* error_buffer, size_t error_capacity);
-extern "C" int youpu_hdc_udid(const char* key_root, const char* target,
+extern "C" int yopu_hdc_disconnect(char* error_buffer, size_t error_capacity);
+extern "C" int yopu_hdc_udid(const char* key_root, const char* target,
                               unsigned char* output, size_t output_capacity,
                               size_t* output_length, char* error_buffer,
                               size_t error_capacity);
-extern "C" int youpu_sign_generate_keypair(const char* key_path, const char* csr_path,
+extern "C" int yopu_sign_generate_keypair(const char* key_path, const char* csr_path,
                                            unsigned char* output, size_t output_capacity,
                                            size_t* output_length, char* error_buffer,
                                            size_t error_capacity);
-extern "C" int youpu_sign_hap(const char* input_hap, const char* output_hap,
+extern "C" int yopu_sign_hap(const char* input_hap, const char* output_hap,
                               const char* key_path, const char* cert_path,
                               const char* profile_path, char* error_buffer,
                               size_t error_capacity);
-extern "C" int youpu_hap_bundle_name(const char* hap_path, unsigned char* output,
+extern "C" int yopu_hap_bundle_name(const char* hap_path, unsigned char* output,
                                      size_t output_capacity, size_t* output_length,
                                      char* error_buffer, size_t error_capacity);
-extern "C" int youpu_sign_import_p12(const char* p12_path, const char* password,
+extern "C" int yopu_sign_import_p12(const char* p12_path, const char* password,
                                     const char* key_out, const char* cert_out,
                                     char* error_buffer, size_t error_capacity);
-extern "C" int youpu_sign_profile_expiry(const char* profile_path, unsigned char* output,
+extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
-extern "C" int youpu_service_account_jwt(const char* credential_json, unsigned char* output,
+extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
-extern "C" int youpu_oauth_start(uint32_t port, const char* path,
+extern "C" int yopu_oauth_start(uint32_t port, const char* path,
                                  const char* expected_state, char* error_buffer,
                                  size_t error_capacity);
-extern "C" int youpu_oauth_poll(unsigned char* output, size_t output_capacity,
+extern "C" int yopu_oauth_poll(unsigned char* output, size_t output_capacity,
                                 size_t* output_length, char* error_buffer,
                                 size_t error_capacity);
-extern "C" int youpu_oauth_stop();
+extern "C" int yopu_oauth_stop();
 
 namespace {
 
@@ -104,7 +104,7 @@ jstring CallStringWithResult(JNIEnv* env, const char* fallback, int result,
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_connect(JNIEnv* env, jobject, jstring keyRoot,
+Java_com_yopu_helper_hdc_NativeHdc_connect(JNIEnv* env, jobject, jstring keyRoot,
                                             jstring endpoint) {
   UtfString root(env, keyRoot);
   UtfString target(env, endpoint);
@@ -115,7 +115,7 @@ Java_com_youpu_helper_hdc_NativeHdc_connect(JNIEnv* env, jobject, jstring keyRoo
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_hdc_connect(
+  const int result = yopu_hdc_connect(
       root.chars, target.chars, output.data(), output.size(), &output_length,
       error.data(), error.size());
   if (result != 0) {
@@ -126,7 +126,7 @@ Java_com_youpu_helper_hdc_NativeHdc_connect(JNIEnv* env, jobject, jstring keyRoo
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_install(JNIEnv* env, jobject, jstring keyRoot,
+Java_com_yopu_helper_hdc_NativeHdc_install(JNIEnv* env, jobject, jstring keyRoot,
                                             jstring target, jstring hapPath) {
   UtfString root(env, keyRoot);
   UtfString device(env, target);
@@ -138,7 +138,7 @@ Java_com_youpu_helper_hdc_NativeHdc_install(JNIEnv* env, jobject, jstring keyRoo
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_hdc_install(
+  const int result = yopu_hdc_install(
       root.chars, device.chars, hap.chars, output.data(), output.size(),
       &output_length, error.data(), error.size());
   if (result != 0) {
@@ -149,9 +149,9 @@ Java_com_youpu_helper_hdc_NativeHdc_install(JNIEnv* env, jobject, jstring keyRoo
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_disconnect(JNIEnv* env, jobject) {
+Java_com_yopu_helper_hdc_NativeHdc_disconnect(JNIEnv* env, jobject) {
   std::array<char, ERROR_CAPACITY> error{};
-  const int dropped = youpu_hdc_disconnect(error.data(), error.size());
+  const int dropped = yopu_hdc_disconnect(error.data(), error.size());
   if (dropped < 0) {
     ThrowRuntime(env, error[0] != '\0' ? error.data() : "断开设备失败");
     return 0;
@@ -160,7 +160,7 @@ Java_com_youpu_helper_hdc_NativeHdc_disconnect(JNIEnv* env, jobject) {
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_udid(JNIEnv* env, jobject, jstring keyRoot,
+Java_com_yopu_helper_hdc_NativeHdc_udid(JNIEnv* env, jobject, jstring keyRoot,
                                          jstring target) {
   UtfString root(env, keyRoot);
   UtfString device(env, target);
@@ -171,7 +171,7 @@ Java_com_youpu_helper_hdc_NativeHdc_udid(JNIEnv* env, jobject, jstring keyRoot,
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_hdc_udid(
+  const int result = yopu_hdc_udid(
       root.chars, device.chars, output.data(), output.size(), &output_length,
       error.data(), error.size());
   return CallStringWithResult(env, "读取设备 UDID 失败", result, output.data(),
@@ -179,7 +179,7 @@ Java_com_youpu_helper_hdc_NativeHdc_udid(JNIEnv* env, jobject, jstring keyRoot,
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_generateKeypair(JNIEnv* env, jobject, jstring keyPath,
+Java_com_yopu_helper_hdc_NativeHdc_generateKeypair(JNIEnv* env, jobject, jstring keyPath,
                                                     jstring csrPath) {
   UtfString key(env, keyPath);
   UtfString csr(env, csrPath);
@@ -190,7 +190,7 @@ Java_com_youpu_helper_hdc_NativeHdc_generateKeypair(JNIEnv* env, jobject, jstrin
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_sign_generate_keypair(
+  const int result = yopu_sign_generate_keypair(
       key.chars, csr.chars, output.data(), output.size(), &output_length,
       error.data(), error.size());
   return CallStringWithResult(env, "生成签名密钥失败", result, output.data(),
@@ -198,7 +198,7 @@ Java_com_youpu_helper_hdc_NativeHdc_generateKeypair(JNIEnv* env, jobject, jstrin
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_signHap(JNIEnv* env, jobject, jstring inputHap,
+Java_com_yopu_helper_hdc_NativeHdc_signHap(JNIEnv* env, jobject, jstring inputHap,
                                             jstring outputHap, jstring keyPath,
                                             jstring certPath, jstring profilePath) {
   UtfString input(env, inputHap);
@@ -212,7 +212,7 @@ Java_com_youpu_helper_hdc_NativeHdc_signHap(JNIEnv* env, jobject, jstring inputH
     return nullptr;
   }
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_sign_hap(
+  const int result = yopu_sign_hap(
       input.chars, output.chars, key.chars, cert.chars, profile.chars,
       error.data(), error.size());
   if (result != 0) {
@@ -223,7 +223,7 @@ Java_com_youpu_helper_hdc_NativeHdc_signHap(JNIEnv* env, jobject, jstring inputH
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_hapBundleName(JNIEnv* env, jobject, jstring hapPath) {
+Java_com_yopu_helper_hdc_NativeHdc_hapBundleName(JNIEnv* env, jobject, jstring hapPath) {
   UtfString hap(env, hapPath);
   if (hap.chars == nullptr) {
     ThrowRuntime(env, "参数无效");
@@ -232,7 +232,7 @@ Java_com_youpu_helper_hdc_NativeHdc_hapBundleName(JNIEnv* env, jobject, jstring 
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_hap_bundle_name(
+  const int result = yopu_hap_bundle_name(
       hap.chars, output.data(), output.size(), &output_length, error.data(),
       error.size());
   return CallStringWithResult(env, "解析 HAP 失败", result, output.data(),
@@ -240,7 +240,7 @@ Java_com_youpu_helper_hdc_NativeHdc_hapBundleName(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_oauthStart(JNIEnv* env, jobject, jint port,
+Java_com_yopu_helper_hdc_NativeHdc_oauthStart(JNIEnv* env, jobject, jint port,
                                                jstring callbackPath, jstring expectedState) {
   UtfString path(env, callbackPath);
   UtfString state(env, expectedState);
@@ -249,7 +249,7 @@ Java_com_youpu_helper_hdc_NativeHdc_oauthStart(JNIEnv* env, jobject, jint port,
     return;
   }
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_oauth_start(
+  const int result = yopu_oauth_start(
       static_cast<uint32_t>(port), path.chars, state.chars, error.data(), error.size());
   if (result != 0) {
     ThrowRuntime(env, error[0] != '\0' ? error.data() : "启动登录回调失败");
@@ -257,11 +257,11 @@ Java_com_youpu_helper_hdc_NativeHdc_oauthStart(JNIEnv* env, jobject, jint port,
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_oauthPoll(JNIEnv* env, jobject) {
+Java_com_yopu_helper_hdc_NativeHdc_oauthPoll(JNIEnv* env, jobject) {
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_oauth_poll(
+  const int result = yopu_oauth_poll(
       output.data(), output.size(), &output_length, error.data(), error.size());
   std::string text;
   switch (result) {
@@ -287,12 +287,12 @@ Java_com_youpu_helper_hdc_NativeHdc_oauthPoll(JNIEnv* env, jobject) {
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_oauthStop(JNIEnv*, jobject) {
-  return youpu_oauth_stop();
+Java_com_yopu_helper_hdc_NativeHdc_oauthStop(JNIEnv*, jobject) {
+  return yopu_oauth_stop();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_importP12(JNIEnv* env, jobject, jstring p12Path,
+Java_com_yopu_helper_hdc_NativeHdc_importP12(JNIEnv* env, jobject, jstring p12Path,
                                               jstring password, jstring keyOut,
                                               jstring certOut) {
   UtfString p12(env, p12Path);
@@ -305,7 +305,7 @@ Java_com_youpu_helper_hdc_NativeHdc_importP12(JNIEnv* env, jobject, jstring p12P
     return nullptr;
   }
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_sign_import_p12(p12.chars, pwd.chars, key.chars,
+  const int result = yopu_sign_import_p12(p12.chars, pwd.chars, key.chars,
                                            cert.chars, error.data(), error.size());
   if (result != 0) {
     ThrowRuntime(env, error[0] != '\0' ? error.data() : "导入 PKCS#12 失败");
@@ -315,7 +315,7 @@ Java_com_youpu_helper_hdc_NativeHdc_importP12(JNIEnv* env, jobject, jstring p12P
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring profilePath) {
+Java_com_yopu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring profilePath) {
   UtfString path(env, profilePath);
   if (path.chars == nullptr) {
     ThrowRuntime(env, "参数无效");
@@ -324,7 +324,7 @@ Java_com_youpu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring 
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_sign_profile_expiry(
+  const int result = yopu_sign_profile_expiry(
       path.chars, output.data(), output.size(), &output_length, error.data(),
       error.size());
   return CallStringWithResult(env, "解析 Profile 有效期失败", result, output.data(),
@@ -332,7 +332,7 @@ Java_com_youpu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring 
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_youpu_helper_hdc_NativeHdc_serviceAccountJwt(JNIEnv* env, jobject,
+Java_com_yopu_helper_hdc_NativeHdc_serviceAccountJwt(JNIEnv* env, jobject,
                                                       jstring credentialJson) {
   UtfString json(env, credentialJson);
   if (json.chars == nullptr) {
@@ -342,7 +342,7 @@ Java_com_youpu_helper_hdc_NativeHdc_serviceAccountJwt(JNIEnv* env, jobject,
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_service_account_jwt(
+  const int result = yopu_service_account_jwt(
       json.chars, output.data(), output.size(), &output_length, error.data(),
       error.size());
   return CallStringWithResult(env, "生成 Service Account JWT 失败", result,

@@ -1,4 +1,4 @@
-//! In-process HDC TCP host transport for youpu-helper, adapted from Muka Rust HDC.
+//! In-process HDC TCP host transport for yopu-helper, adapted from Muka Rust HDC.
 //!
 //! Adapted from Muka Rust HDC (MIT). The application starts an HDC host
 //! server on a private loopback port and keeps the RSA host key in its own
@@ -171,14 +171,14 @@ fn start_on(address: &str, port: u16) -> io::Result<()> {
     // Keep the tables reachable from outside the server thread so `disconnect`
     // can drop device links; set once, the first time the server starts.
     let _ = INSTALL_SERVER.set((connect_map.clone(), tcp_map.clone()));
-    std::thread::Builder::new().name("youpu-hdc-server".into()).spawn(move || {
+    std::thread::Builder::new().name("yopu-hdc-server".into()).spawn(move || {
         if let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
             .enable_all().worker_threads(2).build()
         {
             let result = runtime.block_on(server::run_embedded_server_mode(&server_address,
                 connect_map, tcp_map, server::UsbMap::new()));
             if let Err(error) = result {
-                tracing::error!("Youpu HDC server stopped: {error}");
+                tracing::error!("Yopu HDC server stopped: {error}");
             }
         }
     })?;

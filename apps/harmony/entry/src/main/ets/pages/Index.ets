@@ -245,7 +245,7 @@ struct Index {
       return;
     }
     try {
-      const prefs: preferences.Preferences = await preferences.getPreferences(this.ctx, 'youpu_settings');
+      const prefs: preferences.Preferences = await preferences.getPreferences(this.ctx, 'yopu_settings');
       this.prefs = prefs;
       const savedTheme: string = String(await prefs.get('theme_mode', 'system'));
       if (savedTheme === 'system' || savedTheme === 'light' || savedTheme === 'dark') {
@@ -285,7 +285,7 @@ struct Index {
     }
     try {
       this.ctx.getApplicationContext().setColorMode(colorMode);
-      this.ctx.eventHub.emit('youpuThemeModeChanged', colorMode);
+      this.ctx.eventHub.emit('yopuThemeModeChanged', colorMode);
     } catch (err) {
       // 应用级配色设置失败时仍由调色板渲染
     }

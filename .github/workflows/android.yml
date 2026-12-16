@@ -60,7 +60,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: youpu-helper-android-debug
+          name: yopu-helper-android-debug
           path: apps/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
@@ -68,7 +68,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: youpu-helper-android-tests
+          name: yopu-helper-android-tests
           path: apps/android/app/build/reports/tests/testDebugUnitTest/
           if-no-files-found: ignore
 
@@ -76,6 +76,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: youpu-helper-android-lint
+          name: yopu-helper-android-lint
           path: apps/android/app/build/reports/lint-results-debug.html
           if-no-files-found: ignore

@@ -105,7 +105,7 @@ const serviceAccountActive = computed(
   () => authMode.value === "service_account" && serviceAccountConfigured.value,
 );
 
-const storedTheme = readStored("youpu.theme");
+const storedTheme = readStored("yopu.theme");
 const themeMode = ref<ThemeMode>(
   storedTheme === "light" || storedTheme === "dark" || storedTheme === "system"
     ? storedTheme
@@ -124,7 +124,7 @@ function detectSystemLocale(): Locale {
 }
 
 const storedLocale =
-  readStored("youpu.localeMode") ?? readStored("youpu.locale");
+  readStored("yopu.localeMode") ?? readStored("yopu.locale");
 const localeMode = ref<LocaleMode>(
   storedLocale === "system" || storedLocale === "zh" || storedLocale === "en"
     ? storedLocale
@@ -179,13 +179,13 @@ function applyTheme(mode: "light" | "dark") {
 
 watch(effectiveTheme, applyTheme, { immediate: true });
 watch(themeMode, (value) => {
-  writeStored("youpu.theme", value);
+  writeStored("yopu.theme", value);
 });
 
 watch(
   localeMode,
   (value) => {
-    writeStored("youpu.localeMode", value);
+    writeStored("yopu.localeMode", value);
   },
   { immediate: true },
 );

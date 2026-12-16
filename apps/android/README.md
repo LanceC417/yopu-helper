@@ -8,7 +8,7 @@ Android 16（API 36）及以上的有谱助手宿主端，用 Kotlin + Jetpack C
 
 已接入：
 
-- 进程内原生 hdc：复用 `apps/harmony/native/hdc_bridge`（含 MIT 改编的 hdc 传输库），通过 `src/main/cpp` 的 CMake/JNI 桥接编译为 `libyoupu_hdc.so` 并随 APK 打包，无需外部 hdc 可执行文件；
+- 进程内原生 hdc：复用 `apps/harmony/native/hdc_bridge`（含 MIT 改编的 hdc 传输库），通过 `src/main/cpp` 的 CMake/JNI 桥接编译为 `libyopu_hdc.so` 并随 APK 打包，无需外部 hdc 可执行文件；
 - 华为账号：AGC Service Account（导入私有密钥 JSON + `appId`，本地 PS256 JWT）与 OAuth（Keystore AES-GCM 保存 token / client_secret / Service Account 凭据，`refresh_token` 自动续期）；
 - 官方 Connect API 调试设备注册、证书与 Profile 申请、材料缓存与到期解析；
 - 内置纯 Rust HAP v1/v2/v3 签名核心（含 fs-verity、page-info、原生库段、ZIP 对齐与 `.pages.info`）；
@@ -41,14 +41,14 @@ CI 工作流 `.github/workflows/android.yml` 会完成构建、单元测试、li
 ## 结构
 
 ```
-app/src/main/java/com/youpu/helper/
+app/src/main/java/com/yopu/helper/
   MainActivity.kt          入口
   ui/                      Compose 界面（首页、设置页、字符串）
-  hdc/                     内置 hdc 的 Kotlin 封装（JNI 调用 libyoupu_hdc.so）
+  hdc/                     内置 hdc 的 Kotlin 封装（JNI 调用 libyopu_hdc.so）
   service/                 AuthService.kt（Service Account / OAuth / Connect API）
                            SigningService.kt（材料申请、缓存、导入、签名安装）
   hap/                     HAP 选择、校验与解析（复制到 filesDir/hap 沙箱）
-app/src/main/cpp/          CMake + JNI 桥接，编译 Rust 静态库为 libyoupu_hdc.so
+app/src/main/cpp/          CMake + JNI 桥接，编译 Rust 静态库为 libyopu_hdc.so
 ```
 
 ## 许可

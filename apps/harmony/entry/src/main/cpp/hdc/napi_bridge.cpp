@@ -6,46 +6,46 @@
 #include <string>
 #include <vector>
 
-extern "C" int youpu_hdc_connect(const char* key_root, const char* endpoint,
+extern "C" int yopu_hdc_connect(const char* key_root, const char* endpoint,
                                  unsigned char* output, size_t output_capacity,
                                  size_t* output_length, char* error_buffer,
                                  size_t error_capacity);
-extern "C" int youpu_hdc_install(const char* key_root, const char* target,
+extern "C" int yopu_hdc_install(const char* key_root, const char* target,
                                  const char* hap_path, unsigned char* output,
                                  size_t output_capacity, size_t* output_length,
                                  char* error_buffer, size_t error_capacity);
-extern "C" int youpu_hdc_disconnect(char* error_buffer, size_t error_capacity);
-extern "C" int youpu_hdc_udid(const char* key_root, const char* target,
+extern "C" int yopu_hdc_disconnect(char* error_buffer, size_t error_capacity);
+extern "C" int yopu_hdc_udid(const char* key_root, const char* target,
                               unsigned char* output, size_t output_capacity,
                               size_t* output_length, char* error_buffer,
                               size_t error_capacity);
-extern "C" int youpu_sign_generate_keypair(const char* key_path, const char* csr_path,
+extern "C" int yopu_sign_generate_keypair(const char* key_path, const char* csr_path,
                                            unsigned char* output, size_t output_capacity,
                                            size_t* output_length, char* error_buffer,
                                            size_t error_capacity);
-extern "C" int youpu_sign_hap(const char* input_hap, const char* output_hap,
+extern "C" int yopu_sign_hap(const char* input_hap, const char* output_hap,
                               const char* key_path, const char* cert_path,
                               const char* profile_path, char* error_buffer,
                               size_t error_capacity);
-extern "C" int youpu_hap_bundle_name(const char* hap_path, unsigned char* output,
+extern "C" int yopu_hap_bundle_name(const char* hap_path, unsigned char* output,
                                      size_t output_capacity, size_t* output_length,
                                      char* error_buffer, size_t error_capacity);
-extern "C" int youpu_sign_import_p12(const char* p12_path, const char* password,
+extern "C" int yopu_sign_import_p12(const char* p12_path, const char* password,
                                     const char* key_out, const char* cert_out,
                                     char* error_buffer, size_t error_capacity);
-extern "C" int youpu_sign_profile_expiry(const char* profile_path, unsigned char* output,
+extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
-extern "C" int youpu_service_account_jwt(const char* credential_json, unsigned char* output,
+extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
-extern "C" int youpu_oauth_start(uint32_t port, const char* path,
+extern "C" int yopu_oauth_start(uint32_t port, const char* path,
                                  const char* expected_state, char* error_buffer,
                                  size_t error_capacity);
-extern "C" int youpu_oauth_poll(unsigned char* output, size_t output_capacity,
+extern "C" int yopu_oauth_poll(unsigned char* output, size_t output_capacity,
                                 size_t* output_length, char* error_buffer,
                                 size_t error_capacity);
-extern "C" int youpu_oauth_stop();
+extern "C" int yopu_oauth_stop();
 
 namespace {
 
@@ -102,52 +102,52 @@ void Execute(napi_env, void* data) {
   auto* task = static_cast<HdcWork*>(data);
   switch (task->kind) {
     case TaskKind::Connect:
-      task->result = youpu_hdc_connect(
+      task->result = yopu_hdc_connect(
           task->arg0.c_str(), task->arg1.c_str(), task->output.data(),
           task->output.size(), &task->output_length, task->error.data(),
           task->error.size());
       break;
     case TaskKind::Install:
-      task->result = youpu_hdc_install(
+      task->result = yopu_hdc_install(
           task->arg0.c_str(), task->arg1.c_str(), task->arg2.c_str(),
           task->output.data(), task->output.size(), &task->output_length,
           task->error.data(), task->error.size());
       break;
     case TaskKind::Udid:
-      task->result = youpu_hdc_udid(
+      task->result = yopu_hdc_udid(
           task->arg0.c_str(), task->arg1.c_str(), task->output.data(),
           task->output.size(), &task->output_length, task->error.data(),
           task->error.size());
       break;
     case TaskKind::GenerateKeypair:
-      task->result = youpu_sign_generate_keypair(
+      task->result = yopu_sign_generate_keypair(
           task->arg0.c_str(), task->arg1.c_str(), task->output.data(),
           task->output.size(), &task->output_length, task->error.data(),
           task->error.size());
       break;
     case TaskKind::SignHap:
-      task->result = youpu_sign_hap(
+      task->result = yopu_sign_hap(
           task->arg0.c_str(), task->arg1.c_str(), task->arg2.c_str(),
           task->arg3.c_str(), task->arg4.c_str(), task->error.data(),
           task->error.size());
       break;
     case TaskKind::BundleName:
-      task->result = youpu_hap_bundle_name(
+      task->result = yopu_hap_bundle_name(
           task->arg0.c_str(), task->output.data(), task->output.size(),
           &task->output_length, task->error.data(), task->error.size());
       break;
     case TaskKind::ImportP12:
-      task->result = youpu_sign_import_p12(
+      task->result = yopu_sign_import_p12(
           task->arg0.c_str(), task->arg1.c_str(), task->arg2.c_str(),
           task->arg3.c_str(), task->error.data(), task->error.size());
       break;
     case TaskKind::ProfileExpiry:
-      task->result = youpu_sign_profile_expiry(
+      task->result = yopu_sign_profile_expiry(
           task->arg0.c_str(), task->output.data(), task->output.size(),
           &task->output_length, task->error.data(), task->error.size());
       break;
     case TaskKind::ServiceAccountJwt:
-      task->result = youpu_service_account_jwt(
+      task->result = yopu_service_account_jwt(
           task->arg0.c_str(), task->output.data(), task->output.size(),
           &task->output_length, task->error.data(), task->error.size());
       break;
@@ -222,7 +222,7 @@ napi_value ConnectHdc(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuHdcConnect", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuHdcConnect", &promise)) return nullptr;
   return promise;
 }
 
@@ -238,13 +238,13 @@ napi_value InstallHap(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuHdcInstall", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuHdcInstall", &promise)) return nullptr;
   return promise;
 }
 
 napi_value DisconnectHdc(napi_env env, napi_callback_info) {
   std::array<char, ERROR_CAPACITY> error{};
-  const int dropped = youpu_hdc_disconnect(error.data(), error.size());
+  const int dropped = yopu_hdc_disconnect(error.data(), error.size());
   napi_value value = nullptr;
   napi_create_int32(env, dropped, &value);
   return value;
@@ -261,7 +261,7 @@ napi_value Udid(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuHdcUdid", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuHdcUdid", &promise)) return nullptr;
   return promise;
 }
 
@@ -276,7 +276,7 @@ napi_value GenerateKeypair(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuSignKeypair", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuSignKeypair", &promise)) return nullptr;
   return promise;
 }
 
@@ -293,7 +293,7 @@ napi_value SignHap(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuSignHap", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuSignHap", &promise)) return nullptr;
   return promise;
 }
 
@@ -308,7 +308,7 @@ napi_value HapBundleName(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuHapBundleName", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuHapBundleName", &promise)) return nullptr;
   return promise;
 }
 
@@ -324,7 +324,7 @@ napi_value ImportP12(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuImportP12", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuImportP12", &promise)) return nullptr;
   return promise;
 }
 
@@ -339,7 +339,7 @@ napi_value ProfileExpiry(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuProfileExpiry", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuProfileExpiry", &promise)) return nullptr;
   return promise;
 }
 
@@ -354,7 +354,7 @@ napi_value ServiceAccountJwt(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   napi_value promise = nullptr;
-  if (!QueueWork(env, state, "youpuServiceAccountJwt", &promise)) return nullptr;
+  if (!QueueWork(env, state, "yopuServiceAccountJwt", &promise)) return nullptr;
   return promise;
 }
 
@@ -373,7 +373,7 @@ napi_value OAuthStart(napi_env env, napi_callback_info info) {
     return nullptr;
   }
   std::array<char, ERROR_CAPACITY> error{};
-  if (youpu_oauth_start(port, path.c_str(), state.c_str(), error.data(), error.size()) != 0) {
+  if (yopu_oauth_start(port, path.c_str(), state.c_str(), error.data(), error.size()) != 0) {
     napi_throw_error(env, nullptr, error[0] ? error.data() : "启动登录回调失败");
     return nullptr;
   }
@@ -386,7 +386,7 @@ napi_value OAuthPoll(napi_env env, napi_callback_info) {
   std::vector<unsigned char> output(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
-  const int result = youpu_oauth_poll(
+  const int result = yopu_oauth_poll(
       output.data(), output.size(), &output_length, error.data(), error.size());
   std::string text;
   switch (result) {
@@ -414,7 +414,7 @@ napi_value OAuthPoll(napi_env env, napi_callback_info) {
 }
 
 napi_value OAuthStop(napi_env env, napi_callback_info) {
-  const int stopped = youpu_oauth_stop();
+  const int stopped = yopu_oauth_stop();
   napi_value value = nullptr;
   napi_create_int32(env, stopped, &value);
   return value;
@@ -441,10 +441,10 @@ napi_value Init(napi_env env, napi_value exports) {
   return exports;
 }
 
-napi_module module = {1, 0, nullptr, Init, "youpu_hdc", nullptr, {0}};
+napi_module module = {1, 0, nullptr, Init, "yopu_hdc", nullptr, {0}};
 
 }  // namespace
 
-extern "C" __attribute__((constructor, visibility("default"))) void RegisterYoupuHdc() {
+extern "C" __attribute__((constructor, visibility("default"))) void RegisterYopuHdc() {
   napi_module_register(&module);
 }

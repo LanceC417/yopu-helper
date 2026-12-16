@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "有谱助手 HarmonyOS 宿主端入口模块",
   "main": "",
-  "author": "youpu-helper contributors",
+  "author": "yopu-helper contributors",
   "license": "GPL-3.0-only",
   "dependencies": {}
 }

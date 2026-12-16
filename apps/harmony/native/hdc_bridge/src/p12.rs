@@ -610,11 +610,11 @@ mod tests {
 
     #[test]
     fn import_p12_roundtrip_when_fixture_available() {
-        let Some(path) = std::env::var_os("YOUPU_TEST_P12") else {
+        let Some(path) = std::env::var_os("YOPU_TEST_P12") else {
             return;
         };
-        let password = std::env::var("YOUPU_TEST_P12_PASSWORD").unwrap_or_default();
-        let dir = std::env::temp_dir().join("youpu-p12-test");
+        let password = std::env::var("YOPU_TEST_P12_PASSWORD").unwrap_or_default();
+        let dir = std::env::temp_dir().join("yopu-p12-test");
         fs::create_dir_all(&dir).unwrap();
         let key = dir.join("key.pem");
         let cert = dir.join("cert.pem");

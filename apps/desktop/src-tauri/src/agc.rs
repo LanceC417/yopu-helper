@@ -97,7 +97,7 @@ pub enum ConnectAuth {
 pub fn build_http_client() -> AppResult<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
-        .user_agent("youpu-helper/0.1.0")
+        .user_agent("yopu-helper/0.1.0")
         .build()
         .map_err(|e| AppError::Network(e.to_string()))
 }
@@ -111,7 +111,7 @@ impl AgcClient {
     pub fn new(oauth: OAuthConfig) -> AppResult<Self> {
         let http = reqwest::Client::builder()
             .timeout(HTTP_TIMEOUT)
-            .user_agent("youpu-helper/0.1.0")
+            .user_agent("yopu-helper/0.1.0")
             .build()
             .map_err(|e| AppError::Network(e.to_string()))?;
         Ok(Self { http, oauth })
@@ -368,7 +368,7 @@ impl ConnectClient {
     /// 申请调试证书（certType=1）。返回证书内容与证书 ID。
     pub async fn request_debug_cert(&self, csr_pem: &str) -> AppResult<DebugCert> {
         let csr = normalize_csr_pem(csr_pem);
-        let cert_name = format!("youpu-helper-debug-{}", now_unix());
+        let cert_name = format!("yopu-helper-debug-{}", now_unix());
         let body = json!({
             "csr": csr,
             "certName": cert_name,
@@ -413,7 +413,7 @@ impl ConnectClient {
             ));
         }
         let body = json!({
-            "provisionName": format!("youpu-helper-debug-{}", now_unix()),
+            "provisionName": format!("yopu-helper-debug-{}", now_unix()),
             "provisionType": 1,
             "certId": maybe_number(cert_id),
             "appId": app_id,

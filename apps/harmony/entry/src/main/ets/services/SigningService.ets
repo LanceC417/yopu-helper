@@ -330,7 +330,7 @@ export class SigningService {
     }
     const request: CertRequest = {
       csr: normalizeCsrPem(csr),
-      certName: `youpu-helper-debug-${nowUnix()}`,
+      certName: `yopu-helper-debug-${nowUnix()}`,
       certType: 1
     };
     const text: string = await this.auth.agcSend(
@@ -386,7 +386,7 @@ export class SigningService {
       throw new Error('缺少 AGC 应用 ID（appId），请先在设置中填写后再申请 Profile。');
     }
     const request: ProvisionRequest = {
-      provisionName: `youpu-helper-debug-${nowUnix()}`,
+      provisionName: `yopu-helper-debug-${nowUnix()}`,
       provisionType: 1,
       certId: maybeNumber(certId),
       appId: appId,

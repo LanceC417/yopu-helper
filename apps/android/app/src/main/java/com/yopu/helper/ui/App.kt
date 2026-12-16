@@ -1,4 +1,4 @@
-package com.youpu.helper.ui
+package com.yopu.helper.ui
 
 import android.content.Context
 import android.content.pm.PackageManager
@@ -40,20 +40,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.youpu.helper.R
-import com.youpu.helper.hdc.NativeHdcClient
-import com.youpu.helper.service.AuthService
-import com.youpu.helper.service.SigningService
+import com.yopu.helper.R
+import com.yopu.helper.hdc.NativeHdcClient
+import com.yopu.helper.service.AuthService
+import com.yopu.helper.service.SigningService
 import kotlinx.coroutines.delay
 
 private const val SPLASH_HOLD_MS = 1000L
 private const val SPLASH_FADE_MS = 280
 
 @Composable
-fun YoupuApp() {
+fun YopuApp() {
     val context = LocalContext.current
     val activity = LocalActivity.current
-    val prefs = remember { context.getSharedPreferences("youpu_settings", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("yopu_settings", Context.MODE_PRIVATE) }
 
     val configuration = LocalConfiguration.current
     val systemLocale = if (configuration.locales[0].language.startsWith("zh")) "zh" else "en"
@@ -111,7 +111,7 @@ fun YoupuApp() {
         // 启动页至少展示 1 秒，期间不响应返回跳过
     }
 
-    YoupuTheme(darkTheme = darkTheme) {
+    YopuTheme(darkTheme = darkTheme) {
         Box(Modifier.fillMaxSize()) {
             if (showSettings) {
                 SettingsScreen(

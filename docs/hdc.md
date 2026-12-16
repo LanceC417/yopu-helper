@@ -32,7 +32,7 @@ Android 端采用与 HarmonyOS 端相同的 **进程内 Rust hdc 主机 + JNI �
 
 - 复用 `apps/harmony/native/hdc_transport`（MIT 改编）与 `apps/harmony/native/hdc_bridge` 的校验/命令逻辑；
 - `apps/android/app/src/main/cpp/CMakeLists.txt` 调用 Cargo 交叉编译 `aarch64-linux-android` 静态库，并由 `hdc/jni_bridge.cpp` 导出 hdc、签名与凭据解析 JNI 方法；
-- Gradle `externalNativeBuild` 自动构建并打包 `libyoupu_hdc.so`（arm64-v8a）；Kotlin 侧 `NativeHdcClient` 通过 `System.loadLibrary("youpu_hdc")` 调用；
+- Gradle `externalNativeBuild` 自动构建并打包 `libyopu_hdc.so`（arm64-v8a）；Kotlin 侧 `NativeHdcClient` 通过 `System.loadLibrary("yopu_hdc")` 调用；
 - 与 HarmonyOS 端一致：回环端口 `127.0.0.1:38710`，RSA 主机密钥存放在应用沙箱，只接受局域网私有 IPv4（10/8、172.16/12、192.168/16）、端口 1024–65535，HAP 必须位于 `filesDir` 沙箱内（`filesDir/hap`）；
 - 连接先 `tconn` 再读取 `const.product.model` 并识别未授权提示；安装执行 `-t <target> install -r <hap>`，检查 `[Fail]` / `[ERROR]` 等失败标记。
 
@@ -78,7 +78,7 @@ API 26 已提供 `socket.TCPSocket` 与 `cryptoFramework` 的 RSA-3072 / PSS / S
 
 - `apps/harmony/native/hdc_transport/`：由 Muka Rust HDC（MIT）改编的传输库，保留 `LICENSE.upstream` 与 `README.md` 说明改动；
 - `apps/harmony/native/hdc_bridge/`：Rust staticlib，暴露 hdc 连接 / 安装 / 断开的窄 FFI，以及移动端共享的签名核心、PKCS#12 解析、Profile 有效期解析与 Service Account PS256 JWT FFI；
-- `apps/harmony/entry/src/main/cpp/`：CMake 构建 `libyoupu_hdc.so`（链入 Rust staticlib），通过 NAPI 异步 worker 暴露 `connectHdc` / `installHap` / `disconnectHdc` 及签名 / 凭据解析接口；
+- `apps/harmony/entry/src/main/cpp/`：CMake 构建 `libyopu_hdc.so`（链入 Rust staticlib），通过 NAPI 异步 worker 暴露 `connectHdc` / `installHap` / `disconnectHdc` 及签名 / 凭据解析接口；
 - `apps/harmony/entry/src/main/ets/hdc/HdcTransport.ets`：ArkTS 侧封装，沙箱根目录为 `filesDir`，主机的 RSA 密钥落盘在应用沙箱；进程内主机监听 `127.0.0.1:38710`（占用时自动回退空闲端口）；
 - `apps/harmony/entry/src/main/ets/hap/HapStore.ets`：先把选中的 HAP 复制到 `filesDir/hap/`，再进行校验与安装；
 - `apps/harmony/entry/src/main/module.json5` 已启用 `ohos.arkui.UIMaterial.state`；界面使用 `Navigation` 标题栏 `GRADUAL_BLUR` 与 `HdsTabs` 悬浮 Dock 两套 API 26 沉浸光感写法。
@@ -106,6 +106,6 @@ API 26 已提供 `socket.TCPSocket` 与 `cryptoFramework` 的 RSA-3072 / PSS / S
 
 ## 验证状态
 
-- HarmonyOS：HAP 已在本机用 DevEco 26.0.1 构建、签名并安装到 HarmonyOS 真机；已验证启动页、沉浸光感与渐变模糊、设置页、滚动布局与原生 hdc 校验/连接失败路径（`libyoupu_hdc.so` 正常加载并被调用）。尚未用第二台目标鸿蒙设备完成真实授权与 HAP 安装，这是下一步需要借设备验证的里程碑。
-- Android：debug APK 已在本机构建通过，包内已包含 `lib/arm64-v8a/libyoupu_hdc.so` 并导出 JNI 符号；JVM 单元测试与 lint 通过。尚未在真实 Android 16 设备上验证运行时加载与连接/安装路径。
+- HarmonyOS：HAP 已在本机用 DevEco 26.0.1 构建、签名并安装到 HarmonyOS 真机；已验证启动页、沉浸光感与渐变模糊、设置页、滚动布局与原生 hdc 校验/连接失败路径（`libyopu_hdc.so` 正常加载并被调用）。尚未用第二台目标鸿蒙设备完成真实授权与 HAP 安装，这是下一步需要借设备验证的里程碑。
+- Android：debug APK 已在本机构建通过，包内已包含 `lib/arm64-v8a/libyopu_hdc.so` 并导出 JNI 符号；JVM 单元测试与 lint 通过。尚未在真实 Android 16 设备上验证运行时加载与连接/安装路径。
 - 端到端安装（目标设备授权弹窗 + 大文件传输 + `bm install` 结果）仍待第二台目标设备验证。

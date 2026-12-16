@@ -198,7 +198,7 @@ const zh: Record<string, string> = {
 };
 
 const en: Record<string, string> = {
-  "app.title": "Youpu Helper",
+  "app.title": "Yopu Helper",
   "app.subtitle": "HarmonyOS HAP sideloading · Open source",
   "nav.settings": "Settings",
   "nav.back": "Back",

@@ -1,4 +1,4 @@
-package com.youpu.helper.ui
+package com.yopu.helper.ui
 
 import android.content.Context
 import android.content.Intent
@@ -47,11 +47,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.youpu.helper.R
-import com.youpu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
-import com.youpu.helper.service.AuthService
-import com.youpu.helper.service.PollOutcome
-import com.youpu.helper.service.SigningService
+import com.yopu.helper.R
+import com.yopu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
+import com.yopu.helper.service.AuthService
+import com.yopu.helper.service.PollOutcome
+import com.yopu.helper.service.SigningService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch

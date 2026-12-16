@@ -35,7 +35,7 @@
     },
     "targets": "all"
   },
-  "identifier": "com.youpu.helper",
+  "identifier": "com.yopu.helper",
   "productName": "有谱助手",
   "version": "0.1.0"
 }

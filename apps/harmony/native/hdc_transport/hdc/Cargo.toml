@@ -1,14 +1,14 @@
 [package]
-name = "youpu-hdc-transport"
+name = "yopu-hdc-transport"
 description = "Muka Rust HDC - a Rust reimplementation of Huawei's HDC (HarmonyOS Device Connector) host tool"
 version = "0.1.0"
 edition = "2021"
-authors = ["Attect", "Qingqi contributors", "youpu-helper contributors"]
+authors = ["Attect", "Qingqi contributors", "yopu-helper contributors"]
 license = "MIT"
 repository = "https://github.com/Attect/muka_rust_hdc"
 
 [lib]
-name = "youpu_hdc_transport"
+name = "yopu_hdc_transport"
 path = "src/lib.rs"
 
 [dependencies]

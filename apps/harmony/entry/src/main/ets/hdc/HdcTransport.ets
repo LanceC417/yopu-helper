@@ -13,7 +13,7 @@ import {
   oauthStop,
   signHap,
   udid,
-} from 'libyoupu_hdc.so';
+} from 'libyopu_hdc.so';
 
 export interface HdcTransport {
   readonly available: boolean;

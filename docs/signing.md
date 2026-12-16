@@ -88,7 +88,7 @@ UDID 可在目标设备开启开发者模式与 USB 调试后，通过宿主端�
 
 - `access_token` 到期前 120 秒内或已过期时，自动用 `refresh_token` 换取新令牌；响应未返回新的 `refresh_token` 时沿用旧值。
 - 如 OAuth 应用配置了 `client_secret`，换取与续期令牌时会一并提交；secret 只存系统安全存储。
-- 桌面端支持环境变量 `YOUPU_OAUTH_CLIENT_ID`、`YOUPU_OAUTH_REDIRECT_URI`、`YOUPU_OAUTH_CLIENT_SECRET`，优先级高于应用内设置（Service Account 凭据通过设置页导入）。
+- 桌面端支持环境变量 `YOPU_OAUTH_CLIENT_ID`、`YOPU_OAUTH_REDIRECT_URI`、`YOPU_OAUTH_CLIENT_SECRET`，优先级高于应用内设置（Service Account 凭据通过设置页导入）。
 - 桌面端默认监听 `http://127.0.0.1:17840/callback` 本机回环回调，授权后自动换取 token；非回环 `https://` 回调退回手动粘贴授权码。
 - 移动端同样支持浏览器授权、回环回调与手动粘贴授权码兜底。
 

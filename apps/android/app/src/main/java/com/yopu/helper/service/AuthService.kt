@@ -1,4 +1,4 @@
-package com.youpu.helper.service
+package com.yopu.helper.service
 
 import android.content.Context
 import android.content.Intent
@@ -6,7 +6,7 @@ import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.youpu.helper.hdc.HdcClient
+import com.yopu.helper.hdc.HdcClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -27,7 +27,7 @@ const val AUTH_MODE_SERVICE_ACCOUNT = "service_account"
 private const val OAUTH_AUTHORIZE_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize"
 private const val OAUTH_TOKEN_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
 private const val AGC_BASE_URL = "https://connect-api.cloud.huawei.com/api"
-private const val STORE_NAME = "youpu_settings"
+private const val STORE_NAME = "yopu_settings"
 private const val TOKEN_KEY = "oauth_token_cipher"
 private const val KEY_CLIENT_ID = "oauth_client_id"
 private const val KEY_REDIRECT_URI = "oauth_redirect_uri"
@@ -37,7 +37,7 @@ private const val KEY_APP_ID = "agc_app_id"
 private const val KEY_SA_CIPHER = "service_account_cipher"
 private const val KEY_SA_KEY_ID = "service_account_key_id"
 private const val KEY_SA_SUB_ACCOUNT = "service_account_sub_account"
-private const val KEYSTORE_ALIAS = "youpu_oauth_token_key"
+private const val KEYSTORE_ALIAS = "yopu_oauth_token_key"
 
 data class TokenData(
     val accessToken: String,

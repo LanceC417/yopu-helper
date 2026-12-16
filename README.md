@@ -1,4 +1,4 @@
-# 有谱助手（youpu-helper）
+# 有谱助手（yopu-helper）
 
 [![CI](https://github.com/LanceC417/youpu-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/LanceC417/youpu-helper/actions/workflows/ci.yml)
 [![Release](https://github.com/LanceC417/youpu-helper/actions/workflows/release.yml/badge.svg)](https://github.com/LanceC417/youpu-helper/actions/workflows/release.yml)

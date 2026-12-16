@@ -21,7 +21,7 @@ npm run desktop:tauri -- build        # 打包当前平台
 npm run icons:generate
 ```
 
-该命令使用 `icon-manifest.json` 生成桌面/Android/鸿蒙图标，并单独用 `logo-macos.svg` 生成满版 `icon.icns`，避免 macOS 26+ 给透明图标套上灰色系统底板。四端 App 图标与界面 logo 统一采用黑底 + 白色提手 + 有谱 / YOUPU 的完整图标；界面 logo 四角透明，App 图标由系统裁切圆角。
+该命令使用 `icon-manifest.json` 生成桌面/Android/鸿蒙图标，并单独用 `logo-macos.svg` 生成满版 `icon.icns`，避免 macOS 26+ 给透明图标套上灰色系统底板。四端 App 图标与界面 logo 统一采用黑底 + 白色提手 + 有谱 / YOPU 的完整图标；界面 logo 四角透明，App 图标由系统裁切圆角。
 
 Rust 测试：
 
@@ -55,7 +55,7 @@ cargo test --manifest-path apps/harmony/native/hdc_bridge/Cargo.toml --lib
 - AGP 9.4.1、Kotlin 2.5.0、Compose BOM 2026.06.01
 - 原生库需满足 16 KB page size（`p_align >= 2**14`）
 
-Gradle 的 `externalNativeBuild` 会调用 `src/main/cpp/CMakeLists.txt`，CMake 再调用 Cargo 交叉编译 `apps/harmony/native/hdc_bridge` 为 `aarch64-linux-android` 静态库，并链接 JNI 桥接生成 `libyoupu_hdc.so` 随 APK 打包。首次构建需可用的 Cargo 依赖缓存或网络。
+Gradle 的 `externalNativeBuild` 会调用 `src/main/cpp/CMakeLists.txt`，CMake 再调用 Cargo 交叉编译 `apps/harmony/native/hdc_bridge` 为 `aarch64-linux-android` 静态库，并链接 JNI 桥接生成 `libyopu_hdc.so` 随 APK 打包。首次构建需可用的 Cargo 依赖缓存或网络。
 
 ```bash
 npm run android:assemble
@@ -116,11 +116,11 @@ HarmonyOS 构建依赖 DevEco Studio 的专有 SDK，不能直接在 GitHub 托�
 产物命名：
 
 ```
-youpu-helper-<version>-macos-<arch>.dmg
-youpu-helper-<version>-windows-<arch>.msi
-youpu-helper-<version>-windows-<arch>-setup.exe
-youpu-helper-<version>-android-debug.apk
-youpu-helper-<version>-harmonyos-unsigned.hap
+yopu-helper-<version>-macos-<arch>.dmg
+yopu-helper-<version>-windows-<arch>.msi
+yopu-helper-<version>-windows-<arch>-setup.exe
+yopu-helper-<version>-android-debug.apk
+yopu-helper-<version>-harmonyos-unsigned.hap
 ```
 
 签名材料、私钥、token 与本地 SDK 路径不得出现在仓库或 CI 日志中。

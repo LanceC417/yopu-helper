@@ -1,4 +1,4 @@
-package com.youpu.helper.hap
+package com.yopu.helper.hap
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows

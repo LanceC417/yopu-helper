@@ -166,7 +166,7 @@ impl SignTool {
             "-outFile".into(),
             path_str(&paths.csr),
             "-subject".into(),
-            "C=CN,O=YOUPU,OU=youpu-helper,CN=youpu-helper debug".into(),
+            "C=CN,O=YOPU,OU=yopu-helper,CN=yopu-helper debug".into(),
         ])
         .await?;
         let csr = std::fs::read_to_string(&paths.csr)

@@ -120,12 +120,12 @@ fn target_command(
     arguments: &[String],
     timeout: Duration,
 ) -> Result<String, String> {
-    youpu_hdc_transport::command(port, arguments, timeout)
+    yopu_hdc_transport::command(port, arguments, timeout)
         .map_err(|error| format!("HDC 命令失败：{error}"))
 }
 
 fn start_host(root: &Path) -> Result<u16, String> {
-    youpu_hdc_transport::start(root, PREFERRED_PORT)
+    yopu_hdc_transport::start(root, PREFERRED_PORT)
         .map_err(|error| format!("启动内置 hdc 服务失败：{error}"))
 }
 
@@ -222,7 +222,7 @@ fn run_install(root: &str, target: &str, hap_path: &str) -> Result<String, Strin
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_hdc_connect(
+pub extern "C" fn yopu_hdc_connect(
     key_root: *const c_char,
     endpoint: *const c_char,
     output: *mut u8,
@@ -259,7 +259,7 @@ pub extern "C" fn youpu_hdc_connect(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_hdc_install(
+pub extern "C" fn yopu_hdc_install(
     key_root: *const c_char,
     target: *const c_char,
     hap_path: *const c_char,
@@ -298,12 +298,12 @@ pub extern "C" fn youpu_hdc_install(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_hdc_disconnect(error_buffer: *mut c_char, error_capacity: usize) -> i32 {
+pub extern "C" fn yopu_hdc_disconnect(error_buffer: *mut c_char, error_capacity: usize) -> i32 {
     let result = panic::catch_unwind(|| -> Result<usize, String> {
         let Some(_guard) = COMMAND_LOCK.try_lock().ok() else {
             return Ok(0);
         };
-        youpu_hdc_transport::disconnect().map_err(|error| format!("断开设备失败：{error}"))
+        yopu_hdc_transport::disconnect().map_err(|error| format!("断开设备失败：{error}"))
     });
     match result {
         Ok(Ok(dropped)) => {
@@ -375,7 +375,7 @@ fn run_udid(root: &str, target: &str) -> Result<String, String> {
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_hdc_udid(
+pub extern "C" fn yopu_hdc_udid(
     key_root: *const c_char,
     target: *const c_char,
     output: *mut u8,
@@ -412,7 +412,7 @@ pub extern "C" fn youpu_hdc_udid(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_sign_generate_keypair(
+pub extern "C" fn yopu_sign_generate_keypair(
     key_path: *const c_char,
     csr_path: *const c_char,
     output: *mut u8,
@@ -449,7 +449,7 @@ pub extern "C" fn youpu_sign_generate_keypair(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_sign_hap(
+pub extern "C" fn yopu_sign_hap(
     input_hap: *const c_char,
     output_hap: *const c_char,
     key_path: *const c_char,
@@ -483,7 +483,7 @@ pub extern "C" fn youpu_sign_hap(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_hap_bundle_name(
+pub extern "C" fn yopu_hap_bundle_name(
     hap_path: *const c_char,
     output: *mut u8,
     output_capacity: usize,
@@ -518,7 +518,7 @@ pub extern "C" fn youpu_hap_bundle_name(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_oauth_start(
+pub extern "C" fn yopu_oauth_start(
     port: u32,
     path: *const c_char,
     expected_state: *const c_char,
@@ -550,7 +550,7 @@ pub extern "C" fn youpu_oauth_start(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_oauth_poll(
+pub extern "C" fn yopu_oauth_poll(
     output: *mut u8,
     output_capacity: usize,
     output_length: *mut usize,
@@ -577,7 +577,7 @@ pub extern "C" fn youpu_oauth_poll(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_oauth_stop() -> i32 {
+pub extern "C" fn yopu_oauth_stop() -> i32 {
     let result = panic::catch_unwind(oauth_callback::stop);
     if result.is_ok() { 0 } else { 1 }
 }
@@ -596,7 +596,7 @@ fn raw_text_arg(pointer: *const c_char, label: &str, max_len: usize) -> Result<S
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_sign_import_p12(
+pub extern "C" fn yopu_sign_import_p12(
     p12_path: *const c_char,
     password: *const c_char,
     key_out: *const c_char,
@@ -628,7 +628,7 @@ pub extern "C" fn youpu_sign_import_p12(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_sign_profile_expiry(
+pub extern "C" fn yopu_sign_profile_expiry(
     profile_path: *const c_char,
     output: *mut u8,
     output_capacity: usize,
@@ -663,7 +663,7 @@ pub extern "C" fn youpu_sign_profile_expiry(
 }
 
 #[no_mangle]
-pub extern "C" fn youpu_service_account_jwt(
+pub extern "C" fn yopu_service_account_jwt(
     credential_json: *const c_char,
     output: *mut u8,
     output_capacity: usize,

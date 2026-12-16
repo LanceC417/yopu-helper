@@ -5,7 +5,7 @@
 改动说明：
 
 - 将命令行主机改为应用进程内的 TCP 主机，仅监听 `127.0.0.1`，主机 RSA 密钥保存在应用沙箱；
-- crate 名称改为 `youpu-hdc-transport` / `youpu_hdc_transport`，通过 `apps/harmony/native/hdc_bridge` 的静态库桥接暴露给 NAPI；
+- crate 名称改为 `yopu-hdc-transport` / `yopu_hdc_transport`，通过 `apps/harmony/native/hdc_bridge` 的静态库桥接暴露给 NAPI；
 - 仅向 ArkTS 暴露连接、安装沙箱内 HAP、断开三类窄接口；
 - 保留上游的 USB 与转发实现，不向 ArkTS 暴露。
 

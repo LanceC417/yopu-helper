@@ -1,10 +1,10 @@
 {
-  "name": "youpu-helper",
+  "name": "yopu-helper",
   "private": true,
   "version": "0.1.0",
   "description": "有谱助手 — 多端鸿蒙 HAP 侧载安装工具",
   "license": "GPL-3.0-only",
-  "author": "youpu-helper contributors",
+  "author": "yopu-helper contributors",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/LanceC417/youpu-helper.git"

@@ -1,4 +1,6 @@
 import { createApp } from 'vue';
+import '@fontsource-variable/archivo/wdth.css';
+import '@fontsource-variable/noto-sans-sc';
 import './styles/site.css';
 import HomePage from './pages/HomePage.vue';
 

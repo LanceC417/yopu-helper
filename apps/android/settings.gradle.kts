@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "youpu-helper-android"
+rootProject.name = "yopu-helper-android"
 include(":app")

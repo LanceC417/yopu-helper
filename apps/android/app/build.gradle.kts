@@ -4,12 +4,12 @@ plugins {
 }
 
 android {
-    namespace = "com.youpu.helper"
+    namespace = "com.yopu.helper"
     compileSdk = 36
     ndkVersion = "30.0.16248370"
 
     defaultConfig {
-        applicationId = "com.youpu.helper"
+        applicationId = "com.yopu.helper"
         minSdk = 36
         targetSdk = 36
         versionCode = 1

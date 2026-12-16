@@ -1,13 +1,13 @@
 [package]
-name = "youpu-helper"
+name = "yopu-helper"
 version = "0.1.0"
 description = "有谱助手 — 开源鸿蒙 HAP 侧载安装工具"
-authors = ["YOUPU"]
+authors = ["YOPU"]
 edition = "2021"
 license = "GPL-3.0-only"
 
 [lib]
-name = "youpu_helper_lib"
+name = "yopu_helper_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

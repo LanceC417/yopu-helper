@@ -1,4 +1,4 @@
-package com.youpu.helper.ui
+package com.yopu.helper.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,15 +55,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.youpu.helper.R
-import com.youpu.helper.hap.HapInfo
-import com.youpu.helper.hap.HapStore
-import com.youpu.helper.hdc.DeviceInfo
-import com.youpu.helper.hdc.HdcClient
-import com.youpu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
-import com.youpu.helper.service.AuthService
-import com.youpu.helper.service.EventLog
-import com.youpu.helper.service.SigningService
+import com.yopu.helper.R
+import com.yopu.helper.hap.HapInfo
+import com.yopu.helper.hap.HapStore
+import com.yopu.helper.hdc.DeviceInfo
+import com.yopu.helper.hdc.HdcClient
+import com.yopu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
+import com.yopu.helper.service.AuthService
+import com.yopu.helper.service.EventLog
+import com.yopu.helper.service.SigningService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

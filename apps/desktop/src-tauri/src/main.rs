@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    youpu_helper_lib::run()
+    yopu_helper_lib::run()
 }

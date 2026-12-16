@@ -1,4 +1,4 @@
-package com.youpu.helper.hdc
+package com.yopu.helper.hdc
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
@@ -50,10 +50,10 @@ interface HdcClient {
     fun oauthStop()
 }
 
-/** 随 APK 打包在 lib/arm64-v8a/libyoupu_hdc.so 的进程内 hdc 主机，由 Rust 静态库与 JNI 桥接组成。 */
+/** 随 APK 打包在 lib/arm64-v8a/libyopu_hdc.so 的进程内 hdc 主机，由 Rust 静态库与 JNI 桥接组成。 */
 object NativeHdc {
     init {
-        System.loadLibrary("youpu_hdc")
+        System.loadLibrary("yopu_hdc")
     }
 
     external fun connect(keyRoot: String, endpoint: String): String

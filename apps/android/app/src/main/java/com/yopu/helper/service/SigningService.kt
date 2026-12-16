@@ -1,8 +1,8 @@
-package com.youpu.helper.service
+package com.yopu.helper.service
 
 import android.content.Context
 import android.util.Base64
-import com.youpu.helper.hdc.HdcClient
+import com.yopu.helper.hdc.HdcClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -215,7 +215,7 @@ class SigningService(
         if (csr.isEmpty()) throw IllegalStateException("本地 CSR 为空，无法申请调试证书。")
         val request = JSONObject()
             .put("csr", normalizeCsrPem(csr))
-            .put("certName", "youpu-helper-debug-${nowUnix()}")
+            .put("certName", "yopu-helper-debug-${nowUnix()}")
             .put("certType", 1)
         val text = auth.agcSend("POST", "/publish/v3/cert", request.toString())
         val parsed = JSONObject(text)
@@ -268,7 +268,7 @@ class SigningService(
             throw IllegalStateException("缺少 AGC 应用 ID（appId），请先在设置中填写后再申请 Profile。")
         }
         val request = JSONObject()
-            .put("provisionName", "youpu-helper-debug-${nowUnix()}")
+            .put("provisionName", "yopu-helper-debug-${nowUnix()}")
             .put("provisionType", 1)
             .put("certId", maybeNumber(certId))
             .put("appId", appId)

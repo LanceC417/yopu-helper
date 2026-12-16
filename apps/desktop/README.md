@@ -1,4 +1,4 @@
-# 有谱助手（youpu-helper）
+# 有谱助手（yopu-helper）
 
 开源鸿蒙 HAP 侧载安装工具：连接设备 → 配置华为账号或导入本地签名材料 → 选择 HAP 包 → 自动签名安装。
 
@@ -33,9 +33,9 @@
 开源发行版不内置任何维护者的 OAuth client_id 或服务账号密钥。可在 **设置 → 华为账号登录** 中配置，OAuth 也支持环境变量：
 
 ```bash
-export YOUPU_OAUTH_CLIENT_ID="your-client-id"
-export YOUPU_OAUTH_REDIRECT_URI="http://127.0.0.1:17840/callback"
-export YOUPU_OAUTH_CLIENT_SECRET="optional-secret"
+export YOPU_OAUTH_CLIENT_ID="your-client-id"
+export YOPU_OAUTH_REDIRECT_URI="http://127.0.0.1:17840/callback"
+export YOPU_OAUTH_CLIENT_SECRET="optional-secret"
 ```
 
 默认回调地址为 `http://127.0.0.1:17840/callback`。请在华为开发者联盟的 OAuth 应用里登记同一个回调地址；点击登录后，浏览器授权完成会自动回跳到本机并换取 token，无需手动复制授权码。如果控制台只接受 `https://` 回调地址，填写该地址后应用会退回“手动粘贴授权码”的流程。设置页也提供“复制回调地址”按钮。

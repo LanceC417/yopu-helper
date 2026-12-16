@@ -38,7 +38,7 @@
 2. **登录华为账号 / 准备签名材料**
    - 在设置中选择认证方式：
      - **Service Account（推荐）**：导入 AGC 下载的服务账号私有密钥 JSON，填写项目 `appId`，无需浏览器登录即可用本地签发的 PS256 JWT 调用 Connect API。
-     - **OAuth**：填写自己的 OAuth `client_id`（或环境变量 `YOUPU_OAUTH_CLIENT_ID`）；可选填写 `client_secret` 与回调地址。默认回调地址为 `http://127.0.0.1:17840/callback`，点击登录后浏览器授权完成会自动回跳本机并换取 token；如控制台只接受 `https://` 回调，登录后退回手动粘贴授权码流程。token 过期前会用 `refresh_token` 自动续期。
+     - **OAuth**：填写自己的 OAuth `client_id`（或环境变量 `YOPU_OAUTH_CLIENT_ID`）；可选填写 `client_secret` 与回调地址。默认回调地址为 `http://127.0.0.1:17840/callback`，点击登录后浏览器授权完成会自动回跳本机并换取 token；如控制台只接受 `https://` 回调，登录后退回手动粘贴授权码流程。token 过期前会用 `refresh_token` 自动续期。
    - 点击“注册设备并申请证书 / Profile”。成功后显示 Profile 到期日。
    - 也可在设置「导入签名材料（降级）」中导入 DevEco 生成的 `.p12 / .cer / .p7b` 并填写 keyAlias 与口令，之后无需登录即可离线签名。
    - “设置”页面可调整深浅色、中英文、手动指定 `hdc` 路径，并查看版本、开源协议与技术栈信息。

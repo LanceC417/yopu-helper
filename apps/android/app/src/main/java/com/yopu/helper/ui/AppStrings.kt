@@ -1,4 +1,4 @@
-package com.youpu.helper.ui
+package com.yopu.helper.ui
 
 data class AppStrings(
     val appName: String,
@@ -299,7 +299,7 @@ private val zh = AppStrings(
 )
 
 private val en = AppStrings(
-    appName = "Youpu Helper",
+    appName = "Yopu Helper",
     appSubtitle = "HarmonyOS HAP sideloading",
     settings = "Settings",
     back = "Back",

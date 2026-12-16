@@ -18,7 +18,7 @@ HarmonyOS 手机/平板上的普通第三方应用不能执行随包附带的 EL
 
 ## 构建
 
-要求 DevEco Studio 26.0.1（内置 HarmonyOS SDK API 26、hvigor 6.26.22、Node、JBR），以及 Rust stable 与目标 `aarch64-unknown-linux-ohos`（`rustup target add aarch64-unknown-linux-ohos`）。CMake 会在构建 HAP 时自动调用 Cargo 编译 `native/hdc_bridge` 并链接为 `libyoupu_hdc.so`。
+要求 DevEco Studio 26.0.1（内置 HarmonyOS SDK API 26、hvigor 6.26.22、Node、JBR），以及 Rust stable 与目标 `aarch64-unknown-linux-ohos`（`rustup target add aarch64-unknown-linux-ohos`）。CMake 会在构建 HAP 时自动调用 Cargo 编译 `native/hdc_bridge` 并链接为 `libyopu_hdc.so`。
 
 ```bash
 npm run harmony:assemble
@@ -50,7 +50,7 @@ entry/src/main/ets/
   services/SigningService.ets 调试签名材料申请、缓存、导入与签名安装
   services/MaterialStore.ets 本地 p12 / p7b / JSON 文件选择与沙箱复制
   i18n/AppStrings.ets        中英文字符串
-entry/src/main/cpp/          CMake + NAPI 桥接（libyoupu_hdc.so）
+entry/src/main/cpp/          CMake + NAPI 桥接（libyopu_hdc.so）
 native/hdc_transport/        MIT 改编的进程内 hdc 传输库
 native/hdc_bridge/           Rust staticlib：hdc FFI、签名核心、PKCS#12、PS256 JWT
 entry/src/main/resources/    字符串、颜色、媒体与页面清单

@@ -5,8 +5,8 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const DOMAIN: number = 0x0000;
-const TAG: string = 'Youpu';
-const THEME_MODE_CHANGED_EVENT: string = 'youpuThemeModeChanged';
+const TAG: string = 'Yopu';
+const THEME_MODE_CHANGED_EVENT: string = 'yopuThemeModeChanged';
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;

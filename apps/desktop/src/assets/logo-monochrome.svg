@@ -1,7 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <g transform="translate(128 128) scale(0.86) translate(-128 -128)">
-    <path d="M96 42 a32 32 0 0 0 64 0" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round"/>
-    <text x="128" y="162" font-family="'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="62" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="4">有谱</text>
-    <text x="128" y="208" font-family="Arial, sans-serif" font-size="22" font-weight="900" fill="#fff" stroke="#fff" stroke-width="1.2" text-anchor="middle" letter-spacing="4">YOUPU</text>
+    <path d="M96 0 A32 32 0 0 0 160 0" fill="none" stroke="#fff" stroke-width="12.8"/>
+    <text x="128" y="145.5" font-family="'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="57" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="3.7">有谱</text>
+    <g font-family="Arial, sans-serif" font-size="19.7" font-weight="900" fill="#fff" stroke="#fff" stroke-width="1.15" text-anchor="middle">
+      <text x="91.65" y="188.2">Y</text>
+      <text x="116.16" y="188.2">O</text>
+      <text x="140.86" y="188.2">P</text>
+      <text x="164.48" y="188.2">U</text>
+    </g>
   </g>
 </svg>

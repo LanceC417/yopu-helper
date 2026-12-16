@@ -32,11 +32,11 @@
 ## 产物命名
 
 ```
-youpu-helper-<version>-macos-<arch>.dmg
-youpu-helper-<version>-windows-<arch>.msi
-youpu-helper-<version>-windows-<arch>-setup.exe
-youpu-helper-<version>-android-debug.apk
-youpu-helper-<version>-harmonyos-unsigned.hap
+yopu-helper-<version>-macos-<arch>.dmg
+yopu-helper-<version>-windows-<arch>.msi
+yopu-helper-<version>-windows-<arch>-setup.exe
+yopu-helper-<version>-android-debug.apk
+yopu-helper-<version>-harmonyos-unsigned.hap
 ```
 
 自动构建会为上传到 Release 的产物生成 `SHA256SUMS.txt`；本地产物可手动校验：

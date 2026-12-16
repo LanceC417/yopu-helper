@@ -20,8 +20,8 @@ function runTauriIcon(args) {
   }
 }
 
-const macTmp = mkdtempSync(path.join(tmpdir(), 'youpu-macos-icons-'));
-const uiLogoTmp = mkdtempSync(path.join(tmpdir(), 'youpu-ui-logo-'));
+const macTmp = mkdtempSync(path.join(tmpdir(), 'yopu-macos-icons-'));
+const uiLogoTmp = mkdtempSync(path.join(tmpdir(), 'yopu-ui-logo-'));
 try {
   // 四端 App 图标统一采用 macOS 风格黑底完整图标：系统负责裁切圆角。
   runTauriIcon(['src/assets/icon-manifest.json']);

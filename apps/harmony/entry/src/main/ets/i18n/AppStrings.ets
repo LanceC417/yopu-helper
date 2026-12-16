@@ -293,7 +293,7 @@ const ZH: AppStrings = {
 };
 
 const EN: AppStrings = {
-  appName: 'Youpu Helper',
+  appName: 'Yopu Helper',
   appSubtitle: 'HarmonyOS HAP sideloading',
   settings: 'Settings',
   back: 'Back',

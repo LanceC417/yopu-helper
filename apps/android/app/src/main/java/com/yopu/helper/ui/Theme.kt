@@ -1,4 +1,4 @@
-package com.youpu.helper.ui
+package com.yopu.helper.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -54,7 +54,7 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun YoupuTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
+fun YopuTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
         content = content,

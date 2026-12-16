@@ -258,9 +258,9 @@ fn build_subject() -> Vec<u8> {
     let mut rdn_content = Vec::new();
     let fields: [(u8, &[u64], &str); 4] = [
         (0x13, &[2, 5, 4, 6], "CN"),
-        (0x0C, &[2, 5, 4, 10], "YOUPU"),
-        (0x0C, &[2, 5, 4, 11], "youpu-helper"),
-        (0x0C, &[2, 5, 4, 3], "youpu-helper debug"),
+        (0x0C, &[2, 5, 4, 10], "YOPU"),
+        (0x0C, &[2, 5, 4, 11], "yopu-helper"),
+        (0x0C, &[2, 5, 4, 3], "yopu-helper debug"),
     ];
     for (tag, oid, value) in fields {
         let mut attr = Vec::new();
@@ -1809,14 +1809,14 @@ mod tests {
 
     #[test]
     fn sign_hap_fixture_when_available() {
-        let Ok(hap) = std::env::var("YOUPU_TEST_UNSIGNED_HAP") else {
+        let Ok(hap) = std::env::var("YOPU_TEST_UNSIGNED_HAP") else {
             return;
         };
-        let key = std::env::var("YOUPU_TEST_SIGN_KEY").unwrap();
-        let cert = std::env::var("YOUPU_TEST_SIGN_CERT").unwrap();
-        let profile = std::env::var("YOUPU_TEST_SIGN_PROFILE").unwrap();
-        let out = std::env::var("YOUPU_TEST_SIGNED_HAP").unwrap();
-        let compat: u32 = std::env::var("YOUPU_TEST_COMPAT_VERSION")
+        let key = std::env::var("YOPU_TEST_SIGN_KEY").unwrap();
+        let cert = std::env::var("YOPU_TEST_SIGN_CERT").unwrap();
+        let profile = std::env::var("YOPU_TEST_SIGN_PROFILE").unwrap();
+        let out = std::env::var("YOPU_TEST_SIGNED_HAP").unwrap();
+        let compat: u32 = std::env::var("YOPU_TEST_COMPAT_VERSION")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(COMPATIBLE_VERSION);

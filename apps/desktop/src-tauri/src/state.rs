@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-const KEYRING_SERVICE: &str = "com.youpu.helper";
+const KEYRING_SERVICE: &str = "com.yopu.helper";
 const KEYRING_USER: &str = "huawei-oauth-token";
 const KEYRING_IMPORTED_KEY_PASSWORD: &str = "imported-keystore-password";
 const KEYRING_OAUTH_CLIENT_SECRET: &str = "oauth-client-secret";

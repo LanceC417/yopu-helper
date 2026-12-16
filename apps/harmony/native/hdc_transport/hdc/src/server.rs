@@ -3064,7 +3064,7 @@ async fn install_single_hap(
         .unwrap_or("app.hap");
     // Other sideload tools and interrupted tasks share /data/local/tmp. Never
     // truncate their same-named file or reuse an old task's transfer target.
-    let remote_name = format!("youpu-{session_id}-{channel_id}-{}.hap", rand::random::<u32>());
+    let remote_name = format!("yopu-{session_id}-{channel_id}-{}.hap", rand::random::<u32>());
     let remote_path = format!("/data/local/tmp/{remote_name}");
     info!("app install: local={app_path_str}, remote={remote_path}");
 

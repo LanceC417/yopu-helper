@@ -25,8 +25,8 @@ use tauri::{AppHandle, Emitter, State};
 
 /// 本地密钥库口令。密钥只存在用户本机，此口令仅防误读；
 /// TODO: 后续版本改为随机生成并存系统钥匙串。
-const KEY_ALIAS: &str = "youpu-helper-debug";
-const KEY_PASSWORD: &str = "youpu-helper-local";
+const KEY_ALIAS: &str = "yopu-helper-debug";
+const KEY_PASSWORD: &str = "yopu-helper-local";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,16 +115,16 @@ fn oauth_config(state: &AppState) -> AppResult<OAuthConfig> {
             persisted.oauth_redirect_uri.clone(),
         )
     };
-    let client_id = std::env::var("YOUPU_OAUTH_CLIENT_ID")
+    let client_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or(stored_id)
         .unwrap_or_default();
-    let redirect_uri = std::env::var("YOUPU_OAUTH_REDIRECT_URI")
+    let redirect_uri = std::env::var("YOPU_OAUTH_REDIRECT_URI")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or(stored_redirect);
-    let client_secret = std::env::var("YOUPU_OAUTH_CLIENT_SECRET")
+    let client_secret = std::env::var("YOPU_OAUTH_CLIENT_SECRET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or(load_oauth_client_secret()?);
@@ -170,11 +170,11 @@ fn oauth_config_view(state: &AppState) -> AppResult<OAuthConfigView> {
             persisted.oauth_redirect_uri.clone(),
         )
     };
-    let env_id = std::env::var("YOUPU_OAUTH_CLIENT_ID")
+    let env_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| is_configured_client_id(v));
-    let env_redirect = std::env::var("YOUPU_OAUTH_REDIRECT_URI")
+    let env_redirect = std::env::var("YOPU_OAUTH_REDIRECT_URI")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
@@ -190,7 +190,7 @@ fn oauth_config_view(state: &AppState) -> AppResult<OAuthConfigView> {
         .or(stored_redirect.filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_string());
 
-    let has_client_secret = std::env::var("YOUPU_OAUTH_CLIENT_SECRET")
+    let has_client_secret = std::env::var("YOPU_OAUTH_CLIENT_SECRET")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .is_some()

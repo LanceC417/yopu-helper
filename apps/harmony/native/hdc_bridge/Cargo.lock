@@ -1017,7 +1017,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "youpu-hdc-transport"
+name = "yopu-hdc-transport"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1038,7 +1038,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "youpu_hdc_bridge"
+name = "yopu_hdc_bridge"
 version = "0.1.0"
 dependencies = [
  "aes",
@@ -1053,7 +1053,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "youpu-hdc-transport",
+ "yopu-hdc-transport",
  "zip",
 ]
 

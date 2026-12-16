@@ -34,7 +34,7 @@ pub enum AppError {
     NotLoggedIn,
 
     /// 未配置 OAuth 应用标识
-    #[error("尚未配置华为 OAuth client_id。请在应用设置中填写你在华为开发者联盟创建的应用的 client_id，或设置环境变量 YOUPU_OAUTH_CLIENT_ID。")]
+    #[error("尚未配置华为 OAuth client_id。请在应用设置中填写你在华为开发者联盟创建的应用的 client_id，或设置环境变量 YOPU_OAUTH_CLIENT_ID。")]
     OauthConfigMissing,
 
     /// OAuth 失败
