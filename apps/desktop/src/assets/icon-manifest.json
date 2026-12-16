@@ -1,0 +1,6 @@
+{
+  "default": "logo-macos.svg",
+  "bg_color": "#000000",
+  "android_fg": "logo-foreground.svg",
+  "android_monochrome": "logo-monochrome.svg"
+}

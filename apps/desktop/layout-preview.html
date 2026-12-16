@@ -1,0 +1,1617 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>有谱助手 · 桌面端布局预览</title>
+  <style>
+    :root {
+      --bg: #f4f7f4;
+      --surface: #ffffff;
+      --fg: #1c2a22;
+      --fg-soft: #3a4740;
+      --muted: #66736c;
+      --green: #2f7a57;
+      --green-strong: #276848;
+      --green-soft: #e3f2ea;
+      --on-green: #ffffff;
+      --border: #dce5df;
+      --border-strong: #c9d7ce;
+      --warn: #8a5400;
+      --warn-soft: #fbf0d9;
+      --shadow-sm: 0 1px 2px rgba(16, 24, 18, 0.05);
+      --shadow-md: 0 10px 30px rgba(16, 24, 18, 0.08);
+      --bg-glow-1: rgba(47, 122, 87, 0.11);
+      --bg-glow-2: rgba(47, 122, 87, 0.07);
+      --staff-line: #2f7a57;
+      --staff-opacity: 0.055;
+      --panel-bg: rgba(255, 255, 255, 0.84);
+      --panel-border: rgba(47, 122, 87, 0.16);
+      --panel-inset: rgba(47, 122, 87, 0.055);
+      --field-bg: rgba(255, 255, 255, 0.92);
+      --step-active-from: #2f7a57;
+      --step-active-to: #3b8a64;
+      --step-active-fg: #ffffff;
+      --phone-border: #93b6a3;
+      --phone-screen-1: rgba(47, 122, 87, 0.18);
+      --phone-screen-2: rgba(47, 122, 87, 0.04);
+      --thumb: rgba(47, 122, 87, 0.28);
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #0a0f0c;
+      --surface: #151c17;
+      --fg: #e8f0ea;
+      --fg-soft: #c5d4c9;
+      --muted: #91a698;
+      --green: #58c98d;
+      --green-strong: #6ad69c;
+      --green-soft: #143624;
+      --on-green: #062b1d;
+      --border: #2c3b31;
+      --border-strong: #3a4d40;
+      --warn: #f0c36a;
+      --warn-soft: #3b2d13;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+      --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.32);
+      --bg-glow-1: rgba(34, 197, 94, 0.13);
+      --bg-glow-2: rgba(34, 197, 94, 0.07);
+      --staff-line: #9be7b6;
+      --staff-opacity: 0.05;
+      --panel-bg: rgba(20, 30, 24, 0.72);
+      --panel-border: #26362c;
+      --panel-inset: rgba(10, 16, 12, 0.48);
+      --field-bg: rgba(13, 21, 16, 0.72);
+      --step-active-from: #14532d;
+      --step-active-to: #166534;
+      --step-active-fg: #ffffff;
+      --phone-border: #3f5a49;
+      --phone-screen-1: rgba(53, 212, 106, 0.28);
+      --phone-screen-2: rgba(53, 212, 106, 0.05);
+      --thumb: rgba(110, 210, 155, 0.35);
+    }
+
+    * {
+      box-sizing: border-box;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    *::-webkit-scrollbar {
+      display: none;
+      width: 0;
+      height: 0;
+    }
+    html,
+    body {
+      height: 100%;
+    }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+        "Segoe UI", sans-serif;
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.2s, color 0.2s;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    button,
+    input,
+    summary {
+      font: inherit;
+    }
+    button {
+      font-weight: 500;
+      padding: 10px 18px;
+      border: 1px solid transparent;
+      border-radius: 12px;
+      background: var(--green);
+      color: var(--on-green);
+      cursor: pointer;
+      transition: background-color 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    button:hover:not(:disabled) {
+      background: var(--green-strong);
+    }
+    button.secondary {
+      background: var(--surface);
+      color: var(--fg);
+      border-color: var(--border);
+    }
+    button.secondary:hover:not(:disabled) {
+      background: var(--panel-inset);
+      border-color: var(--border-strong);
+    }
+    button.ghost {
+      background: transparent;
+      color: var(--green);
+      border-color: transparent;
+      padding-left: 8px;
+      padding-right: 8px;
+    }
+    button.ghost:hover:not(:disabled) {
+      background: var(--green-soft);
+    }
+    button:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    summary:focus-visible,
+    .steps li:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 2px;
+    }
+    input {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--field-bg);
+      color: var(--fg);
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    input::placeholder {
+      color: var(--muted);
+      opacity: 0.72;
+    }
+    input:focus {
+      outline: none;
+      border-color: var(--green);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+    }
+
+    .bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(900px 520px at 72% 18%, var(--bg-glow-1), transparent 60%),
+        radial-gradient(700px 500px at 12% 88%, var(--bg-glow-2), transparent 60%);
+      transition: background 0.2s;
+    }
+    .staff {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: var(--staff-opacity);
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent 0 46px,
+        var(--staff-line) 46px 47px,
+        transparent 47px 54px,
+        var(--staff-line) 54px 55px,
+        transparent 55px 62px,
+        var(--staff-line) 62px 63px,
+        transparent 63px 70px,
+        var(--staff-line) 70px 71px,
+        transparent 71px 78px,
+        var(--staff-line) 78px 79px,
+        transparent 79px 150px
+      );
+    }
+
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 1180px;
+      height: 100vh;
+      margin: 0 auto;
+      padding: 28px 24px 16px;
+      display: flex;
+      flex-direction: column;
+    }
+    .topbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .logo {
+      width: 56px;
+      height: 56px;
+      flex-shrink: 0;
+      filter: drop-shadow(0 6px 16px rgba(8, 20, 12, 0.18));
+    }
+    .brand {
+      min-width: 64px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 30px;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+    .brand p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 13.5px;
+    }
+
+    .layout {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+      gap: 22px;
+      align-items: start;
+    }
+    .sidebar {
+      align-self: start;
+      min-width: 0;
+      max-height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+      padding-right: 1px;
+    }
+    .sidebar::-webkit-scrollbar {
+      display: none;
+      width: 0;
+    }
+    .stage {
+      align-self: stretch;
+      height: 100%;
+      min-height: 410px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 4px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--thumb) transparent;
+    }
+    .stage::-webkit-scrollbar {
+      display: block;
+      width: 8px;
+    }
+    .stage::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .stage::-webkit-scrollbar-thumb {
+      background: var(--thumb);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: padding-box;
+    }
+
+    .card {
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      border-radius: 20px;
+      padding: 24px;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: var(--shadow-sm);
+    }
+    .flow-card {
+      padding: 16px 10px 10px;
+      flex-shrink: 0;
+    }
+    .flow-card .side-label {
+      padding: 0 10px;
+      margin-bottom: 10px;
+    }
+    .side-label {
+      margin-bottom: 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--fg-soft);
+    }
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .steps li {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 11px 12px;
+      border-radius: 13px;
+      cursor: pointer;
+      color: var(--muted);
+      transition: background-color 0.15s, color 0.15s;
+    }
+    .steps li:hover {
+      background: var(--panel-inset);
+      color: var(--fg);
+    }
+    .steps li.active {
+      background: linear-gradient(90deg, var(--step-active-from), var(--step-active-to));
+      color: var(--step-active-fg);
+      font-weight: 600;
+      box-shadow: 0 8px 20px color-mix(in srgb, var(--step-active-from) 26%, transparent);
+    }
+    .step-num {
+      display: grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 1.5px solid color-mix(in srgb, var(--muted) 50%, transparent);
+      font-size: 12.5px;
+      font-weight: 600;
+      flex-shrink: 0;
+      transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+    }
+    .steps li.active .step-num {
+      background: #fff;
+      color: var(--step-active-from);
+      border-color: #fff;
+      font-weight: 700;
+    }
+    .step-label {
+      font-size: 13.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .settings-card {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      width: 100%;
+      padding: 13px 15px;
+      border-radius: 18px;
+      text-align: left;
+      background: var(--panel-bg);
+      color: var(--fg);
+      border: 1px solid var(--panel-border);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      box-shadow: var(--shadow-sm);
+      font-weight: 500;
+      flex-shrink: 0;
+      transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+    }
+    .settings-card:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--panel-bg) 84%, var(--green) 16%);
+      border-color: color-mix(in srgb, var(--green) 45%, var(--panel-border));
+    }
+    .settings-card.active,
+    .settings-card.active:hover:not(:disabled) {
+      border-color: var(--green);
+      background: linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--green) 16%, var(--panel-bg)),
+        var(--panel-bg)
+      );
+      box-shadow:
+        0 0 0 3px color-mix(in srgb, var(--green) 14%, transparent),
+        var(--shadow-sm);
+    }
+    .settings-icon {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      background: var(--panel-inset);
+      color: var(--muted);
+      flex-shrink: 0;
+      transition: background-color 0.15s, color 0.15s;
+    }
+    .settings-icon svg {
+      width: 18px;
+      height: 18px;
+    }
+    .settings-card:hover .settings-icon,
+    .settings-card.active .settings-icon {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+    .settings-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+    .settings-copy strong {
+      font-size: 14.5px;
+      font-weight: 600;
+    }
+    .settings-copy small {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--muted);
+    }
+    .settings-chevron {
+      color: var(--muted);
+      font-size: 19px;
+      line-height: 1;
+      flex-shrink: 0;
+      transition: transform 0.15s, color 0.15s;
+    }
+    .settings-card:hover .settings-chevron,
+    .settings-card.active .settings-chevron {
+      color: var(--green);
+      transform: translateX(2px);
+    }
+
+    .tips-card {
+      padding: 16px 18px;
+      flex-shrink: 0;
+    }
+    .tips-card .side-label {
+      margin-bottom: 7px;
+    }
+    .tips-card p {
+      margin: 0 0 8px;
+      font-size: 12px;
+      line-height: 1.68;
+      color: var(--muted);
+    }
+    .tips-card p:last-child {
+      margin-bottom: 0;
+    }
+
+    .pane {
+      padding: 24px 26px;
+      box-shadow: var(--shadow-md);
+      min-width: 0;
+    }
+    .view {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+    .pane-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .pane-head h2 {
+      margin: 0;
+      font-size: 24px;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+    }
+    .pane-head .desc {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 13.5px;
+      line-height: 1.68;
+    }
+
+    .empty-state {
+      border: 1.5px dashed color-mix(in srgb, var(--border-strong) 85%, var(--green) 15%);
+      border-radius: 16px;
+      padding: 24px 22px 20px;
+      text-align: center;
+      background: var(--panel-inset);
+    }
+    .phone {
+      position: relative;
+      width: 60px;
+      height: 98px;
+      margin: 0 auto 12px;
+      border: 2px solid var(--phone-border);
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--panel-bg) 55%, transparent);
+      flex-shrink: 0;
+    }
+    .phone-notch {
+      position: absolute;
+      left: 50%;
+      top: 7px;
+      transform: translateX(-50%);
+      width: 24px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--phone-border);
+    }
+    .phone-screen {
+      position: absolute;
+      inset: 21px 8px 10px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(160deg, var(--phone-screen-1), var(--phone-screen-2));
+    }
+    .phone-screen svg {
+      width: 28px;
+      height: 28px;
+      filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.24));
+    }
+    .empty-state strong {
+      display: block;
+      color: var(--fg);
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .empty-state p {
+      margin: 6px auto 0;
+      max-width: 400px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--muted);
+    }
+
+    .connection {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .connection-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .field-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--fg-soft);
+    }
+    .auto-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .auto-hint i {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+      flex-shrink: 0;
+    }
+    .segmented {
+      display: inline-flex;
+      padding: 4px;
+      gap: 3px;
+      border-radius: 12px;
+      background: var(--panel-inset);
+      border: 1px solid var(--panel-border);
+    }
+    .segmented button {
+      background: transparent;
+      color: var(--fg-soft);
+      border: 0;
+      border-radius: 9px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .segmented button:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--surface) 45%, transparent);
+    }
+    .segmented button.active {
+      background: var(--surface);
+      color: var(--fg);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .method-switch {
+      align-self: flex-start;
+    }
+    .method-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .method-note {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      padding: 11px 13px;
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      background: var(--panel-inset);
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.62;
+    }
+    .method-note p {
+      margin: 0;
+    }
+    .method-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 9px;
+      background: var(--green-soft);
+      color: var(--green);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .method-icon svg {
+      width: 16px;
+      height: 16px;
+    }
+    .connect-row {
+      display: flex;
+      gap: 10px;
+      align-items: stretch;
+    }
+    .connect-row input {
+      flex: 1;
+      min-width: 0;
+      padding: 10px 13px;
+      font-size: 13.5px;
+    }
+    .connect-btn {
+      white-space: nowrap;
+      padding: 10px 18px;
+    }
+    .method-help {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.62;
+    }
+    .step-footer {
+      display: flex;
+      justify-content: flex-end;
+      padding-top: 2px;
+    }
+    .step-footer button {
+      padding: 10px 28px;
+    }
+
+    /* 设置：移动端式竖向模块 */
+    .modules {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .module {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 17px 19px;
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      background: var(--panel-inset);
+    }
+    .module-head {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .module-head-inline {
+      flex-direction: row;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .module-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .module-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.58;
+    }
+    .module-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .row-label {
+      color: var(--fg-soft);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .module-row .segmented,
+    .wide-segmented {
+      flex: 0 1 340px;
+      min-width: 240px;
+      max-width: 100%;
+    }
+    .wide-segmented button,
+    .module-row .segmented button {
+      flex: 1;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .status-pill.warn {
+      background: var(--warn-soft);
+      color: var(--warn);
+    }
+    .account-form {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      width: 100%;
+      max-width: 520px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .form-field label {
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .form-field input {
+      padding: 8px 11px;
+      font-size: 12.5px;
+      border-radius: 9px;
+    }
+    .input-with-btn {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .input-with-btn input {
+      flex: 1;
+      min-width: 0;
+    }
+    .input-with-btn button {
+      padding: 8px 11px;
+      font-size: 12px;
+      border-radius: 9px;
+      white-space: nowrap;
+    }
+    .module-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .module-actions button {
+      padding: 8px 13px;
+      font-size: 12.5px;
+      border-radius: 10px;
+    }
+    .mini-details {
+      border-top: 1px solid var(--panel-border);
+      padding-top: 8px;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .mini-details summary {
+      cursor: pointer;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .mini-details p {
+      margin: 6px 0 0;
+      line-height: 1.62;
+    }
+    .about-head {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .about-head svg {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+    }
+    .about-head strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .about-head span {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .meta-list {
+      margin: 0;
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--panel-bg) 45%, transparent);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .meta-row {
+      display: flex;
+      gap: 12px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      border-bottom: 1px solid var(--panel-border);
+    }
+    .meta-row:last-child {
+      border-bottom: 0;
+    }
+    .meta-row dt {
+      width: 76px;
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+    .meta-row dd {
+      margin: 0;
+      color: var(--fg);
+      word-break: break-word;
+    }
+    .about-links {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .about-link {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 10px 12px;
+      text-align: left;
+      border: 1px solid var(--panel-border);
+      border-radius: 12px;
+      background: var(--surface);
+      color: var(--fg);
+    }
+    .about-link:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: var(--panel-inset);
+    }
+    .about-link strong {
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .about-link small {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .about-note {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    /* 其他步骤的紧凑样式 */
+    .compact-card {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      padding: 15px 17px;
+      border: 1px solid var(--panel-border);
+      border-radius: 16px;
+      background: var(--panel-inset);
+    }
+    .compact-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .compact-head strong {
+      display: block;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .compact-head p {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.58;
+    }
+    .form-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      width: 100%;
+      max-width: 520px;
+    }
+    .sub-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .sub-row strong {
+      display: block;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .sub-row p {
+      margin: 3px 0 0;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .pick-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 9px;
+      padding: 26px 20px;
+      border: 1.5px dashed color-mix(in srgb, var(--border-strong) 85%, var(--green) 15%);
+      border-radius: 16px;
+      background: var(--panel-inset);
+      text-align: center;
+    }
+    .pick-box svg {
+      width: 42px;
+      height: 42px;
+    }
+    .pick-box strong {
+      font-size: 14.5px;
+      font-weight: 600;
+    }
+    .pick-box p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .summary-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      border: 1px solid var(--panel-border);
+      border-radius: 14px;
+      overflow: hidden;
+      background: var(--panel-inset);
+    }
+    .summary-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 14px;
+      font-size: 12.5px;
+      border-bottom: 1px solid var(--panel-border);
+    }
+    .summary-row:last-child {
+      border-bottom: 0;
+    }
+    .summary-row span:first-child {
+      color: var(--muted);
+    }
+    .foot {
+      margin: 14px auto 2px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    @media (min-width: 1600px) {
+      .shell {
+        max-width: 1320px;
+        padding: 32px 32px 20px;
+      }
+      .layout {
+        grid-template-columns: 360px minmax(0, 1fr);
+        gap: 28px;
+      }
+      .brand h1 {
+        font-size: 34px;
+      }
+      .pane {
+        padding: 30px;
+      }
+      .pane-head h2 {
+        font-size: 28px;
+      }
+      .pane-head .desc {
+        font-size: 14.5px;
+      }
+      .card {
+        padding: 26px;
+      }
+      .flow-card {
+        padding: 18px 12px 12px;
+      }
+      .tips-card {
+        padding: 18px 20px;
+      }
+      .steps li {
+        padding: 13px 14px;
+      }
+      .step-label {
+        font-size: 14.5px;
+      }
+      .empty-state {
+        padding: 28px 24px 24px;
+      }
+      .module {
+        padding: 19px 22px;
+      }
+    }
+
+    @media (max-width: 860px) {
+      body {
+        overflow: auto;
+      }
+      .shell {
+        height: auto;
+        min-height: 100vh;
+        padding: 20px 14px;
+      }
+      .topbar {
+        margin-bottom: 18px;
+      }
+      .logo {
+        width: 50px;
+        height: 50px;
+      }
+      .brand h1 {
+        font-size: 25px;
+      }
+      .layout {
+        flex: none;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto;
+        gap: 14px;
+      }
+      .sidebar {
+        max-height: none;
+        overflow: visible;
+        gap: 11px;
+      }
+      .flow-card {
+        padding: 13px 11px;
+      }
+      .steps {
+        flex-direction: row;
+        gap: 6px;
+      }
+      .steps li {
+        flex: 1;
+        min-width: 0;
+        justify-content: center;
+        gap: 8px;
+        padding: 9px 8px;
+        border-radius: 12px;
+      }
+      .step-num {
+        width: 23px;
+        height: 23px;
+        font-size: 12px;
+      }
+      .step-label {
+        font-size: 12.5px;
+        white-space: normal;
+        text-align: center;
+        line-height: 1.25;
+        overflow: visible;
+      }
+      .settings-card {
+        padding: 12px 15px;
+        border-radius: 16px;
+      }
+      .tips-card {
+        display: none;
+      }
+      .stage {
+        height: auto;
+        min-height: 0;
+        overflow: visible;
+        padding-right: 0;
+      }
+      .pane {
+        padding: 20px;
+      }
+      .pane-head h2 {
+        font-size: 23px;
+      }
+    }
+
+    @media (max-width: 520px) {
+      .steps li {
+        flex-direction: column;
+        gap: 3px;
+        padding: 8px 4px;
+      }
+      .step-label {
+        display: none;
+      }
+      .card,
+      .pane {
+        padding: 16px;
+        border-radius: 18px;
+      }
+      .flow-card {
+        padding: 12px 10px;
+      }
+      .module {
+        padding: 15px;
+      }
+      .pane-head h2 {
+        font-size: 20px;
+      }
+      .connect-row {
+        flex-wrap: wrap;
+      }
+      .connect-row input {
+        flex-basis: 100%;
+      }
+      .connect-btn {
+        width: 100%;
+      }
+      .module-row .segmented,
+      .wide-segmented {
+        flex-basis: 100%;
+        min-width: 0;
+      }
+      .about-links {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+    <defs>
+      <symbol id="icon-logo" viewBox="0 0 256 256">
+        <rect width="256" height="256" rx="56" ry="56" fill="#000" />
+        <path d="M96 42 a32 32 0 0 0 64 0" fill="none" stroke="#fff" stroke-width="14" stroke-linecap="round" />
+        <text x="128" y="162" font-family="'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="62" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="4">有谱</text>
+        <text x="128" y="208" font-family="Arial, sans-serif" font-size="22" font-weight="900" fill="#00c853" stroke="#00c853" stroke-width="1.2" text-anchor="middle" letter-spacing="4">YOUPU</text>
+      </symbol>
+      <symbol id="icon-gear" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7" />
+        <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.65 8.86a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9c0 .69.4 1.31 1.03 1.56H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="icon-package" viewBox="0 0 32 32">
+        <path d="M16 3.2 27.6 9 16 14.8 4.4 9Z" fill="#34d97a" />
+        <path d="M4.4 9 16 14.8V29L4.4 23.2Z" fill="#22c55e" />
+        <path d="M27.6 9 16 14.8V29l11.6-5.8Z" fill="#159447" />
+        <path d="M16 3.2 27.6 9 16 14.8 4.4 9ZM4.4 9 16 14.8V29L4.4 23.2ZM27.6 9 16 14.8V29l11.6-5.8Z" fill="none" stroke="#07140c" stroke-width="1.6" stroke-linejoin="round" />
+      </symbol>
+      <symbol id="icon-usb" viewBox="0 0 24 24">
+        <path d="M12 3v13M12 3l-2.2 2.2M12 3l2.2 2.2M12 16c0 2.8-4 2.8-4 5.5M12 16c0 2.8 4 2.8 4 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+        <rect x="9.6" y="15" width="4.8" height="4.8" rx="1" fill="none" stroke="currentColor" stroke-width="1.7" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <div class="bg" aria-hidden="true"></div>
+  <div class="staff" aria-hidden="true"></div>
+
+  <div class="shell">
+    <header class="topbar">
+      <svg class="logo" aria-hidden="true"><use href="#icon-logo" /></svg>
+      <div class="brand">
+        <h1>有谱助手</h1>
+        <p>鸿蒙 HAP 侧载安装 · 开源工具</p>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <nav class="card flow-card" aria-label="安装流程">
+          <div class="side-label">安装流程</div>
+          <ol class="steps">
+            <li class="active" data-step="1" tabindex="0">
+              <span class="step-num">1</span>
+              <span class="step-label">连接设备</span>
+            </li>
+            <li data-step="2" tabindex="0">
+              <span class="step-num">2</span>
+              <span class="step-label">登录华为账号</span>
+            </li>
+            <li data-step="3" tabindex="0">
+              <span class="step-num">3</span>
+              <span class="step-label">选择 HAP 包</span>
+            </li>
+            <li data-step="4" tabindex="0">
+              <span class="step-num">4</span>
+              <span class="step-label">签名安装</span>
+            </li>
+          </ol>
+        </nav>
+
+        <button type="button" class="settings-card" aria-label="打开设置">
+          <span class="settings-icon" aria-hidden="true">
+            <svg><use href="#icon-gear" /></svg>
+          </span>
+          <span class="settings-copy">
+            <strong>设置</strong>
+            <small>外观、语言与账号</small>
+          </span>
+          <span class="settings-chevron" aria-hidden="true">›</span>
+        </button>
+
+        <div class="card tips-card">
+          <div class="side-label">使用提示</div>
+          <p>支持同时发现多台设备。连接后设备会自动出现在列表中，选择其中一台作为安装目标即可。</p>
+          <p>非华为官方工具。签名证书与 Profile 需使用个人华为账号，仅用于个人设备调试。</p>
+        </div>
+      </aside>
+
+      <section class="stage" id="stage" aria-label="内容区">
+        <div class="card pane" id="pane">
+          <!-- 第 1 步：连接设备 -->
+          <div class="view" data-view="step1">
+            <div class="pane-head">
+              <div>
+                <h2>连接设备</h2>
+                <p class="desc">用 USB 或无线调试连接手机，设备会自动出现在这里，选择其中一台作为安装目标。</p>
+              </div>
+            </div>
+
+            <div class="empty-state">
+              <div class="phone" aria-hidden="true">
+                <span class="phone-notch"></span>
+                <span class="phone-screen">
+                  <svg><use href="#icon-package" /></svg>
+                </span>
+              </div>
+              <strong>未发现设备</strong>
+              <p>连接后设备会自动出现在这里，无需手动刷新。</p>
+            </div>
+
+            <div class="connection">
+              <div class="connection-head">
+                <span class="field-label">连接方式</span>
+                <span class="auto-hint" id="autoHint"><i></i>自动发现已开启</span>
+              </div>
+              <div class="segmented method-switch" role="tablist" aria-label="连接方式">
+                <button type="button" class="active" role="tab" aria-selected="true" data-method="usb">USB 连接</button>
+                <button type="button" role="tab" aria-selected="false" data-method="wireless">无线调试</button>
+              </div>
+
+              <div class="method-panel" data-panel="usb">
+                <div class="method-note">
+                  <span class="method-icon" aria-hidden="true">
+                    <svg><use href="#icon-usb" /></svg>
+                  </span>
+                  <p>用数据线连接手机，并在手机上允许 USB 调试。设备会自动出现在上方列表，无需点击刷新。</p>
+                </div>
+              </div>
+
+              <div class="method-panel" data-panel="wireless" hidden>
+                <div class="connect-row">
+                  <input type="text" placeholder="无线调试地址，如 192.168.1.10:12345" aria-label="无线调试地址" />
+                  <button type="button" class="secondary connect-btn">无线连接</button>
+                </div>
+                <p class="method-help">在手机“开发者选项 → 无线调试”中打开开关，把页面显示的 IP:端口填到上方。</p>
+              </div>
+            </div>
+
+            <div class="step-footer">
+              <button type="button" disabled>下一步</button>
+            </div>
+          </div>
+
+          <!-- 第 2 步：登录华为账号 -->
+          <div class="view" data-view="step2" hidden>
+            <div class="pane-head">
+              <div>
+                <h2>登录华为账号</h2>
+                <p class="desc">登录在华为官方页面完成，本工具不经手密码；授权完成后会自动回到本工具。</p>
+              </div>
+            </div>
+
+            <section class="compact-card">
+              <div class="compact-head">
+                <div>
+                  <strong>华为 OAuth 应用尚未配置</strong>
+                  <p>只需配置一次自己的华为开发者联盟 OAuth 应用信息。</p>
+                </div>
+                <span class="status-pill warn">未配置</span>
+              </div>
+              <div class="form-stack">
+                <div class="form-field">
+                  <label for="step2-client-id">client_id</label>
+                  <input id="step2-client-id" type="text" placeholder="华为 OAuth 应用 client_id" />
+                </div>
+                <div class="form-field">
+                  <label for="step2-redirect">回调地址</label>
+                  <div class="input-with-btn">
+                    <input id="step2-redirect" type="text" value="http://127.0.0.1:17840/callback" />
+                    <button type="button" class="secondary" disabled>复制</button>
+                  </div>
+                </div>
+              </div>
+              <div class="module-actions">
+                <button type="button" disabled>保存并打开授权页</button>
+                <button type="button" class="secondary">前往设置配置</button>
+                <button type="button" class="ghost">前往华为开发者联盟</button>
+              </div>
+              <details class="mini-details">
+                <summary>为什么需要自己填写？</summary>
+                <p>华为要求每个应用使用自己的 OAuth 应用标识；开源发行版不内置维护者凭据，避免凭据共享与滥用。</p>
+              </details>
+            </section>
+
+            <section class="compact-card">
+              <div class="sub-row">
+                <div>
+                  <strong>调试证书与 Profile</strong>
+                  <p>登录后为当前设备申请签名材料，Profile 有效期以华为返回时间为准。</p>
+                </div>
+                <button type="button" disabled>申请证书 / Profile</button>
+              </div>
+            </section>
+
+            <div class="step-footer">
+              <button type="button" disabled>下一步</button>
+            </div>
+          </div>
+
+          <!-- 第 3 步：选择 HAP -->
+          <div class="view" data-view="step3" hidden>
+            <div class="pane-head">
+              <div>
+                <h2>选择 HAP 包</h2>
+                <p class="desc">选择要安装到目标设备的鸿蒙 HAP 安装包。</p>
+              </div>
+            </div>
+
+            <div class="pick-box">
+              <svg aria-hidden="true"><use href="#icon-package" /></svg>
+              <strong>选择 .hap 文件</strong>
+              <p>选择后会显示包名、版本、模块与设备类型，确认后进入签名安装。</p>
+              <button type="button" class="secondary" disabled>选择 .hap 文件</button>
+            </div>
+
+            <div class="step-footer">
+              <button type="button" disabled>下一步</button>
+            </div>
+          </div>
+
+          <!-- 第 4 步：签名安装 -->
+          <div class="view" data-view="step4" hidden>
+            <div class="pane-head">
+              <div>
+                <h2>签名安装</h2>
+                <p class="desc">将选中的 HAP 签名后安装到目标设备。</p>
+              </div>
+            </div>
+
+            <div class="summary-list">
+              <div class="summary-row">
+                <span>目标设备</span>
+                <span>未选择设备</span>
+              </div>
+              <div class="summary-row">
+                <span>安装包</span>
+                <span>未选择 HAP</span>
+              </div>
+              <div class="summary-row">
+                <span>签名方式</span>
+                <span>个人调试证书 · 本机自动签名</span>
+              </div>
+            </div>
+
+            <div class="step-footer">
+              <button type="button" disabled>签名并安装</button>
+            </div>
+          </div>
+
+          <!-- 设置：竖向模块 -->
+          <div class="view" data-view="settings" hidden>
+            <div class="pane-head">
+              <div>
+                <h2>设置</h2>
+                <p class="desc">设置保存在本机，切换后立即生效。点击左侧安装流程可返回。</p>
+              </div>
+            </div>
+
+            <div class="modules">
+              <section class="module">
+                <div class="module-head">
+                  <h3>外观</h3>
+                  <p>选择界面主题，跟随系统或手动指定。</p>
+                </div>
+                <div class="module-row">
+                  <span class="row-label">主题</span>
+                  <div class="segmented" role="radiogroup" aria-label="主题">
+                    <button type="button" role="radio" aria-checked="false" data-theme-option="system">跟随系统</button>
+                    <button type="button" role="radio" aria-checked="false" data-theme-option="light">浅色</button>
+                    <button type="button" role="radio" aria-checked="true" data-theme-option="dark" class="active">深色</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="module">
+                <div class="module-head">
+                  <h3>语言</h3>
+                  <p>切换界面显示语言。</p>
+                </div>
+                <div class="module-row">
+                  <span class="row-label">界面语言</span>
+                  <div class="segmented" role="radiogroup" aria-label="语言">
+                    <button type="button" role="radio" aria-checked="true" data-lang-option="system" class="active">跟随系统</button>
+                    <button type="button" role="radio" aria-checked="false" data-lang-option="zh">中文</button>
+                    <button type="button" role="radio" aria-checked="false" data-lang-option="en">English</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="module">
+                <div class="module-head module-head-inline">
+                  <div>
+                    <h3>账号与登录</h3>
+                    <p>配置自己的华为开发者联盟 OAuth 应用，用于华为账号登录。</p>
+                  </div>
+                  <span class="status-pill warn">未配置</span>
+                </div>
+                <div class="account-form">
+                  <div class="form-field">
+                    <label for="settings-client-id">client_id</label>
+                    <input id="settings-client-id" type="text" placeholder="华为 OAuth 应用 client_id" />
+                  </div>
+                  <div class="form-field">
+                    <label for="settings-redirect">回调地址</label>
+                    <div class="input-with-btn">
+                      <input id="settings-redirect" type="text" value="http://127.0.0.1:17840/callback" />
+                      <button type="button" class="secondary">复制</button>
+                    </div>
+                  </div>
+                  <div class="module-actions">
+                    <button type="button" disabled>保存并打开登录页</button>
+                    <button type="button" class="secondary">保存配置</button>
+                    <button type="button" class="ghost">打开开发者联盟</button>
+                  </div>
+                  <details class="mini-details">
+                    <summary>查看配置说明</summary>
+                    <p>华为要求每个应用使用自己的 client_id；开源版不内置维护者凭据。本机回环地址（127.0.0.1 / localhost）支持授权完成后自动返回，其他回调地址需手动粘贴授权码。</p>
+                  </details>
+                </div>
+              </section>
+
+              <section class="module">
+                <div class="module-head">
+                  <h3>关于</h3>
+                </div>
+                <div class="about-head">
+                  <svg aria-hidden="true"><use href="#icon-logo" /></svg>
+                  <div>
+                    <strong>有谱助手</strong>
+                    <span>鸿蒙 HAP 侧载安装 · 开源工具</span>
+                  </div>
+                </div>
+                <dl class="meta-list">
+                  <div class="meta-row">
+                    <dt>版本</dt>
+                    <dd>v0.1.0 · Dev</dd>
+                  </div>
+                  <div class="meta-row">
+                    <dt>开源协议</dt>
+                    <dd>GPL-3.0-only</dd>
+                  </div>
+                  <div class="meta-row">
+                    <dt>技术栈</dt>
+                    <dd>Tauri 2 · Vue 3 · Rust · TypeScript</dd>
+                  </div>
+                </dl>
+                <div class="about-links">
+                  <button type="button" class="about-link">
+                    <strong>GitHub 仓库</strong>
+                    <small>源码、问题反馈与版本发布</small>
+                  </button>
+                  <button type="button" class="about-link">
+                    <strong>捐赠支持</strong>
+                    <small>通过 GitHub Sponsors 支持</small>
+                  </button>
+                </div>
+                <p class="about-note">开源的鸿蒙 HAP 侧载安装工具，用于向其他鸿蒙设备安装 HAP。非华为官方工具。第三方声明见 THIRD_PARTY_NOTICES.md。</p>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <p class="foot">非华为官方工具。签名证书与 Profile 需使用个人华为账号，仅用于个人设备调试。</p>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const steps = Array.from(document.querySelectorAll(".steps li"));
+    const settingsCard = document.querySelector(".settings-card");
+    const views = Array.from(document.querySelectorAll(".view"));
+    const stage = document.getElementById("stage");
+
+    function showView(name, activeStep) {
+      views.forEach((view) => {
+        view.hidden = view.dataset.view !== name;
+      });
+      steps.forEach((li) => {
+        li.classList.toggle("active", Number(li.dataset.step) === activeStep);
+      });
+      const isSettings = name === "settings";
+      settingsCard.classList.toggle("active", isSettings);
+      settingsCard.setAttribute("aria-current", isSettings ? "page" : "false");
+      stage.scrollTop = 0;
+    }
+
+    steps.forEach((li) => {
+      const index = Number(li.dataset.step);
+      const activate = () => showView("step" + index, index);
+      li.addEventListener("click", activate);
+      li.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          activate();
+        }
+      });
+    });
+    settingsCard.addEventListener("click", () => showView("settings", -1));
+
+    const methodButtons = Array.from(document.querySelectorAll("[data-method]"));
+    const methodPanels = Array.from(document.querySelectorAll("[data-panel]"));
+    const autoHint = document.getElementById("autoHint");
+    methodButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const method = button.dataset.method;
+        methodButtons.forEach((item) => {
+          const active = item === button;
+          item.classList.toggle("active", active);
+          item.setAttribute("aria-selected", String(active));
+        });
+        methodPanels.forEach((panel) => {
+          panel.hidden = panel.dataset.panel !== method;
+        });
+        autoHint.innerHTML =
+          method === "usb"
+            ? "<i></i>自动发现已开启"
+            : "<i></i>输入设备地址连接";
+      });
+    });
+
+    const themeButtons = Array.from(document.querySelectorAll("[data-theme-option]"));
+    let themeMode = "dark";
+    const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+    function applyTheme(mode) {
+      themeMode = mode;
+      themeButtons.forEach((button) => {
+        const active = button.dataset.themeOption === mode;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-checked", String(active));
+      });
+      const effective =
+        mode === "system" ? (darkQuery.matches ? "dark" : "light") : mode;
+      document.documentElement.dataset.theme = effective;
+    }
+
+    themeButtons.forEach((button) => {
+      button.addEventListener("click", () => applyTheme(button.dataset.themeOption));
+    });
+    darkQuery.addEventListener("change", () => {
+      if (themeMode === "system") applyTheme("system");
+    });
+    applyTheme("dark");
+
+    const langButtons = Array.from(document.querySelectorAll("[data-lang-option]"));
+    langButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        langButtons.forEach((item) => {
+          const active = item === button;
+          item.classList.toggle("active", active);
+          item.setAttribute("aria-checked", String(active));
+        });
+      });
+    });
+  </script>
+</body>
+</html>

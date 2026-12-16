@@ -1,0 +1,89 @@
+name: Bug 报告
+description: 报告一个可复现的问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先搜索已有 issue，并移除日志中的 token、证书、完整 UDID 等敏感信息。
+        安全问题请勿在此公开，按 SECURITY.md 走私密报告。
+
+  - type: dropdown
+    id: host
+    attributes:
+      label: 宿主平台
+      description: 你是在哪一端运行有谱助手？
+      options:
+        - macOS
+        - Windows
+        - Android
+        - HarmonyOS
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 有谱助手版本
+      placeholder: 例如 0.1.0 或提交哈希
+    validations:
+      required: true
+
+  - type: input
+    id: host-os
+    attributes:
+      label: 宿主系统版本
+      placeholder: 例如 macOS 26.2 / Windows 11 24H2 / Android 16 / HarmonyOS 7.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: target
+    attributes:
+      label: 目标设备
+      placeholder: 型号、HarmonyOS 版本、hdc 版本、USB 或无线调试
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. …
+        2. …
+        3. …
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: 请先脱敏；没有可以不填。
+      render: shell
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 issue，未发现重复。
+          required: true
+        - label: 我已移除日志与截图中的敏感信息。
+          required: true

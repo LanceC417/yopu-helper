@@ -1,0 +1,189 @@
+/* 有谱品牌色：黑 / 白 / 绿。四端共用同一套浅色与深色色板。 */
+:root {
+  --bg: #f4f7f4;
+  --surface: #ffffff;
+  --surface-2: #edf3ee;
+  --surface-3: #e4ede6;
+  --fg: #1c2a22;
+  --fg-soft: #3a4740;
+  --muted: #66736c;
+  --green: #2f7a57;
+  --green-strong: #276848;
+  --green-soft: #e3f2ea;
+  --on-green: #ffffff;
+  --border: #dce5df;
+  --border-strong: #c9d7ce;
+  --error: #b3261e;
+  --error-soft: #fce8e6;
+  --error-fg: #8a2c2c;
+  --warn: #8a5400;
+  --warn-soft: #fbf0d9;
+  --shadow-sm: 0 1px 2px rgba(16, 24, 18, 0.04);
+  --shadow-md: 0 10px 30px rgba(16, 24, 18, 0.07);
+  --bg-glow-1: rgba(47, 122, 87, 0.11);
+  --bg-glow-2: rgba(47, 122, 87, 0.07);
+  --staff-line: #2f7a57;
+  --staff-opacity: 0.055;
+  --panel-bg: rgba(255, 255, 255, 0.8);
+  --panel-border: rgba(47, 122, 87, 0.16);
+  --panel-inset: rgba(47, 122, 87, 0.055);
+  --field-bg: rgba(255, 255, 255, 0.92);
+  --step-active-from: #2f7a57;
+  --step-active-to: #3b8a64;
+  --step-active-fg: #ffffff;
+  --phone-border: #93b6a3;
+  --phone-screen-1: rgba(47, 122, 87, 0.18);
+  --phone-screen-2: rgba(47, 122, 87, 0.04);
+  --thumb: rgba(47, 122, 87, 0.28);
+}
+
+:root[data-theme="dark"] {
+  --bg: #0a0f0c;
+  --surface: #151c17;
+  --surface-2: #212a23;
+  --surface-3: #2a352d;
+  --fg: #e8f0ea;
+  --fg-soft: #c5d4c9;
+  --muted: #91a698;
+  --green: #58c98d;
+  --green-strong: #6ad69c;
+  --green-soft: #143624;
+  --on-green: #062b1d;
+  --border: #2c3b31;
+  --border-strong: #3a4d40;
+  --error: #f2b8b5;
+  --error-soft: #4a1c1a;
+  --error-fg: #ffdad6;
+  --warn: #f0c36a;
+  --warn-soft: #3b2d13;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 16px 40px rgba(0, 0, 0, 0.32);
+  --bg-glow-1: rgba(34, 197, 94, 0.13);
+  --bg-glow-2: rgba(34, 197, 94, 0.07);
+  --staff-line: #9be7b6;
+  --staff-opacity: 0.05;
+  --panel-bg: rgba(20, 30, 24, 0.72);
+  --panel-border: #26362c;
+  --panel-inset: rgba(10, 16, 12, 0.48);
+  --field-bg: rgba(13, 21, 16, 0.72);
+  --step-active-from: #14532d;
+  --step-active-to: #166534;
+  --step-active-fg: #ffffff;
+  --phone-border: #3f5a49;
+  --phone-screen-1: rgba(53, 212, 106, 0.28);
+  --phone-screen-2: rgba(53, 212, 106, 0.05);
+  --thumb: rgba(110, 210, 155, 0.35);
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  overflow-x: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+    "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+button {
+  font: inherit;
+  font-weight: 500;
+  padding: 11px 20px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--green);
+  color: var(--on-green);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, opacity 0.15s, transform 0.08s;
+}
+
+button:hover:not(:disabled) {
+  background: var(--green-strong);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+button.secondary {
+  background: var(--surface);
+  color: var(--fg);
+  border-color: var(--border);
+}
+
+button.secondary:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--green);
+  border-color: transparent;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+button.ghost:hover:not(:disabled) {
+  background: var(--green-soft);
+}
+
+button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+.steps li:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+input {
+  font: inherit;
+  padding: 12px 15px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--field-bg);
+  color: var(--fg);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 0.72;
+}
+
+input:focus {
+  outline: none;
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent);
+}
+
+input:disabled {
+  opacity: 0.6;
+}
+
+a {
+  color: var(--green);
+}

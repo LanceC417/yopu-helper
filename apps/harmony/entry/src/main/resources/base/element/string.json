@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "有谱助手 HarmonyOS 宿主端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "向其他鸿蒙设备侧载安装 HAP"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "有谱助手"
+    }
+  ]
+}

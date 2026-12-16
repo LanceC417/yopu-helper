@@ -1,0 +1,37 @@
+[package]
+name = "youpu-helper"
+version = "0.1.0"
+description = "有谱助手 — 开源鸿蒙 HAP 侧载安装工具"
+authors = ["YOUPU"]
+edition = "2021"
+license = "GPL-3.0-only"
+
+[lib]
+name = "youpu_helper_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Tauri 生产构建使用自定义协议加载前端资源；tauri build 默认启用此特性
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+tokio = { version = "1", features = ["process", "time", "fs", "rt-multi-thread", "macros"] }
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+dirs = "6"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+base64 = "0.22"
+rand = "0.8"
+url = "2"
+rsa = { version = "0.9", features = ["sha2", "pem"] }
+sha2 = "0.10"

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题私密报告
+    url: https://github.com/LanceC417/youpu-helper/security/advisories/new
+    about: 请勿公开披露安全漏洞；使用 GitHub 私密报告。
+  - name: 使用与构建文档
+    url: https://github.com/LanceC417/youpu-helper/tree/main/docs
+    about: 先查阅文档，常见问题可能已有说明。

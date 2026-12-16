@@ -1,0 +1,6 @@
+{
+  "name": "libyoupu_hdc.so",
+  "version": "1.0.0",
+  "description": "Embedded HDC TCP host transport",
+  "main": "index.d.ts"
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+if [ -n "${DEVECO_HOME:-}" ] && [ -d "$DEVECO_HOME/tools/hvigor/bin" ]; then
+  :
+elif [ -d "/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin" ]; then
+  DEVECO_HOME="/Applications/DevEco-Studio.app/Contents"
+elif [ -d "$HOME/Applications/DevEco-Studio.app/Contents/tools/hvigor/bin" ]; then
+  DEVECO_HOME="$HOME/Applications/DevEco-Studio.app/Contents"
+elif [ -n "${DEVECO_SDK_HOME:-}" ] && [ -d "$DEVECO_SDK_HOME/../tools/hvigor/bin" ]; then
+  DEVECO_HOME="$(cd "$DEVECO_SDK_HOME/.." && pwd)"
+else
+  echo "未找到 DevEco Studio。" >&2
+  echo "请安装 DevEco Studio，或设置 DEVECO_HOME 指向其 Contents 目录。" >&2
+  exit 1
+fi
+
+export DEVECO_SDK_HOME="${DEVECO_SDK_HOME:-$DEVECO_HOME/sdk}"
+export NODE_HOME="${NODE_HOME:-$DEVECO_HOME/tools/node}"
+export JAVA_HOME="${JAVA_HOME:-$DEVECO_HOME/jbr/Contents/Home}"
+export PATH="$DEVECO_HOME/tools/hvigor/bin:$NODE_HOME/bin:$PATH"
+
+exec "$DEVECO_HOME/tools/hvigor/bin/hvigorw" "$@"

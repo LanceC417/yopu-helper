@@ -1,0 +1,233 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/desktop
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build macOS dmg
+        if: runner.os == 'macOS'
+        run: npm --prefix apps/desktop run tauri -- build --bundles dmg
+
+      - name: Build Windows installers
+        if: runner.os == 'Windows'
+        run: npm --prefix apps/desktop run tauri -- build --bundles "msi,nsis"
+
+      - name: Collect macOS artifact
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ARCH=$(uname -m)
+          DMG=$(find apps/desktop/src-tauri/target/release/bundle/dmg -name '*.dmg' -print -quit)
+          test -n "$DMG"
+          cp "$DMG" "dist/youpu-helper-${{ steps.version.outputs.version }}-macos-${ARCH}.dmg"
+          ls -lh dist
+
+      - name: Collect Windows artifacts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $msiDir = "apps/desktop/src-tauri/target/release/bundle/msi"
+          $msi = Get-ChildItem -Path $msiDir -Filter *.msi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msi) { throw "MSI installer not found in $msiDir" }
+          Copy-Item $msi.FullName "dist/youpu-helper-${version}-windows-x64.msi"
+
+          $nsisDir = "apps/desktop/src-tauri/target/release/bundle/nsis"
+          $exe = Get-ChildItem -Path $nsisDir -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer not found in $nsisDir" }
+          Copy-Item $exe.FullName "dist/youpu-helper-${version}-windows-x64-setup.exe"
+
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: youpu-helper-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 cmake;3.31.6 ndk;30.0.16248370"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble debug APK
+        working-directory: apps/android
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk \
+            "dist/youpu-helper-${{ steps.version.outputs.version }}-android-debug.apk"
+          ls -lh dist
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: youpu-helper-Android
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Draft release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: youpu-helper-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify tag matches version
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION=$(jq -r .version package.json)
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          rm -f SHA256SUMS.txt
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        shell: bash
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## 自动构建产物
+
+          - macOS：`...-macos-*.dmg`（macOS 26.0+）
+          - Windows：`...-windows-x64.msi` 与 `...-windows-x64-setup.exe`（Windows 10+）
+          - Android：`...-android-debug.apk`（debug 签名，Android 16 / API 36+）
+
+          > 本版本由 GitHub Actions 自动构建，尚未配置代码签名证书：macOS 首次打开需在“系统设置 → 隐私与安全性”中放行，Windows 可能触发 SmartScreen。
+          >
+          > HarmonyOS HAP 未包含在本 Release 中：构建需要 DevEco Studio 的专有 SDK，GitHub 托管运行器无法提供。请按 `docs/build.md` 在本地构建未签名 HAP，或使用自托管运行器。
+          >
+          > 校验和见 `SHA256SUMS.txt`。签名状态与安装说明见仓库 `docs/RELEASING.md`。
+          EOF
+
+      - name: Create or update draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+            if [ "$IS_DRAFT" != "true" ]; then
+              echo "::error::Release $TAG is already published; refusing to overwrite its assets"
+              exit 1
+            fi
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --draft \
+              --verify-tag \
+              --title "有谱助手 $TAG" \
+              --notes-file release-notes.md
+          fi

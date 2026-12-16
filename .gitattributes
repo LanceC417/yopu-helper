@@ -1,0 +1,16 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.jar binary
+*.hap binary
+*.app binary
+*.apk binary
+*.aab binary
+*.p12 binary
+*.jks binary
+*.keystore binary

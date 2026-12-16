@@ -1,0 +1,638 @@
+package com.youpu.helper.service
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.youpu.helper.hdc.HdcClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+const val DEFAULT_REDIRECT_URI = "http://127.0.0.1:17840/callback"
+const val AUTH_MODE_OAUTH = "oauth"
+const val AUTH_MODE_SERVICE_ACCOUNT = "service_account"
+private const val OAUTH_AUTHORIZE_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize"
+private const val OAUTH_TOKEN_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
+private const val AGC_BASE_URL = "https://connect-api.cloud.huawei.com/api"
+private const val STORE_NAME = "youpu_settings"
+private const val TOKEN_KEY = "oauth_token_cipher"
+private const val KEY_CLIENT_ID = "oauth_client_id"
+private const val KEY_REDIRECT_URI = "oauth_redirect_uri"
+private const val KEY_CLIENT_SECRET_CIPHER = "oauth_client_secret_cipher"
+private const val KEY_AUTH_MODE = "auth_mode"
+private const val KEY_APP_ID = "agc_app_id"
+private const val KEY_SA_CIPHER = "service_account_cipher"
+private const val KEY_SA_KEY_ID = "service_account_key_id"
+private const val KEY_SA_SUB_ACCOUNT = "service_account_sub_account"
+private const val KEYSTORE_ALIAS = "youpu_oauth_token_key"
+
+data class TokenData(
+    val accessToken: String,
+    val refreshToken: String,
+    val expiresAt: Long,
+)
+
+data class PollOutcome(
+    val kind: String,
+    val message: String,
+)
+
+class AgcException(
+    val code: String,
+    message: String,
+) : Exception(message)
+
+private data class HttpResult(
+    val status: Int,
+    val text: String,
+)
+
+private data class LoopbackCallback(
+    val port: Int,
+    val path: String,
+)
+
+private fun nowUnix(): Long = System.currentTimeMillis() / 1000L
+
+private fun encodeForm(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+private fun truncate(text: String, max: Int): String =
+    if (text.length <= max) text else "${text.substring(0, max)}…"
+
+private fun mapAgcError(code: String, message: String): String = when (code) {
+    "401", "403" -> "华为账号无权限执行此操作（$code）：$message"
+    "204144765" -> "调试证书配额已满（$code）：请在 AGC 控制台删除不再使用的调试证书后重试。"
+    "204144764" -> "调试设备配额已满（$code）：请在 AGC 控制台移除不再使用的调试设备后重试。"
+    "204144776" -> "未在 AGC 找到已注册的调试设备（$code）：请先将设备 UDID 添加到 AGC 调试设备。"
+    "204144772" -> "该设备 UDID 已注册（$code）：$message"
+    else -> "AGC 返回错误（$code）：$message"
+}
+
+private fun parseLoopback(redirectUri: String): LoopbackCallback? {
+    if (!redirectUri.startsWith("http://")) return null
+    val rest = redirectUri.substring("http://".length)
+    val slash = rest.indexOf('/')
+    val authority = if (slash >= 0) rest.substring(0, slash) else rest
+    var path = if (slash >= 0) rest.substring(slash) else "/"
+    val query = path.indexOf('?')
+    if (query >= 0) path = path.substring(0, query)
+    if (path.isEmpty()) path = "/"
+    val colon = authority.indexOf(':')
+    val host = (if (colon >= 0) authority.substring(0, colon) else authority).lowercase()
+    if (host != "127.0.0.1" && host != "localhost") return null
+    val port = if (colon >= 0) authority.substring(colon + 1).toIntOrNull() else 80
+    if (port == null || port <= 0 || port > 65535) return null
+    return LoopbackCallback(port, path)
+}
+
+private fun agcErrorMessage(status: Int, text: String): String = when (status) {
+    401 -> "登录已失效，请重新登录华为账号。"
+    403 -> "请求被拒绝：账号未授权、权限不足或当前网络区域受限。"
+    429 -> "请求过于频繁或配额不足，请稍后再试。"
+    else -> if (text.length > 200) "服务返回 $status：${text.substring(0, 200)}…" else "服务返回 $status：$text"
+}
+
+private fun requestText(url: String, method: String, headers: Map<String, String>, body: String?): HttpResult {
+    val conn = URL(url).openConnection() as HttpURLConnection
+    try {
+        conn.requestMethod = method
+        conn.connectTimeout = 30000
+        conn.readTimeout = 30000
+        conn.instanceFollowRedirects = false
+        conn.useCaches = false
+        headers.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+        if (body != null) {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        return HttpResult(status, text)
+    } finally {
+        conn.disconnect()
+    }
+}
+
+class AuthService(
+    context: Context,
+    private val transport: HdcClient,
+) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(STORE_NAME, Context.MODE_PRIVATE)
+    private var token: TokenData? = null
+    private var clientId: String = ""
+    private var redirectUri: String = DEFAULT_REDIRECT_URI
+    private var clientSecret: String = ""
+    private var authMode: String = AUTH_MODE_OAUTH
+    private var saKeyId: String = ""
+    private var saSubAccount: String = ""
+    private var appId: String = ""
+    private val metaCache = mutableMapOf<String, String>()
+
+    fun init() {
+        clientId = prefs.getString(KEY_CLIENT_ID, "")?.trim().orEmpty()
+        val saved = prefs.getString(KEY_REDIRECT_URI, DEFAULT_REDIRECT_URI)?.trim().orEmpty()
+        redirectUri = saved.ifEmpty { DEFAULT_REDIRECT_URI }
+        clientSecret = openSealed(KEY_CLIENT_SECRET_CIPHER).orEmpty()
+        val savedMode = prefs.getString(KEY_AUTH_MODE, AUTH_MODE_OAUTH)?.trim().orEmpty()
+        authMode = if (savedMode == AUTH_MODE_SERVICE_ACCOUNT) AUTH_MODE_SERVICE_ACCOUNT else AUTH_MODE_OAUTH
+        saKeyId = prefs.getString(KEY_SA_KEY_ID, "")?.trim().orEmpty()
+        saSubAccount = prefs.getString(KEY_SA_SUB_ACCOUNT, "")?.trim().orEmpty()
+        appId = prefs.getString(KEY_APP_ID, "")?.trim().orEmpty()
+        metaCache.clear()
+        token = loadStoredToken()
+    }
+
+    fun getClientId(): String = clientId
+
+    fun getRedirectUri(): String = redirectUri
+
+    fun hasClientSecret(): Boolean = clientSecret.isNotEmpty()
+
+    fun getAuthMode(): String = authMode
+
+    fun getAppId(): String = appId
+
+    fun getServiceAccountKeyId(): String = saKeyId
+
+    fun getServiceAccountSubAccount(): String = saSubAccount
+
+    fun isServiceAccountConfigured(): Boolean =
+        !prefs.getString(KEY_SA_CIPHER, null).isNullOrEmpty() && saKeyId.isNotEmpty()
+
+    fun isConfigured(): Boolean = clientId.trim().isNotEmpty() && redirectUri.trim().isNotEmpty()
+
+    fun isLoggedIn(): Boolean {
+        if (authMode == AUTH_MODE_SERVICE_ACCOUNT) return isServiceAccountConfigured()
+        val current = token ?: return false
+        return current.expiresAt > nowUnix() || current.refreshToken.isNotEmpty()
+    }
+
+    fun getTokenExpiresAt(): Long = token?.expiresAt ?: 0L
+
+    fun saveConfig(
+        clientIdInput: String,
+        redirectInput: String,
+        secretInput: String = "",
+        clearSecret: Boolean = false,
+    ) {
+        val id = clientIdInput.trim()
+        var redirect = redirectInput.trim()
+        if (redirect.isEmpty()) redirect = DEFAULT_REDIRECT_URI
+        if (id.isEmpty()) throw IllegalStateException("client_id 不能为空。")
+        if (!redirect.startsWith("http://") && !redirect.startsWith("https://")) {
+            throw IllegalStateException("回调地址必须以 http:// 或 https:// 开头。")
+        }
+        clientId = id
+        redirectUri = redirect
+        val editor = prefs.edit().putString(KEY_CLIENT_ID, id).putString(KEY_REDIRECT_URI, redirect)
+        if (clearSecret) {
+            clientSecret = ""
+            editor.remove(KEY_CLIENT_SECRET_CIPHER)
+        } else if (secretInput.isNotBlank()) {
+            val secret = secretInput.trim()
+            val sealed = seal(secret, KEY_CLIENT_SECRET_CIPHER)
+            clientSecret = secret
+            editor.putString(KEY_CLIENT_SECRET_CIPHER, sealed)
+        }
+        editor.apply()
+    }
+
+    fun saveAppId(input: String) {
+        val value = input.trim()
+        if (value.isEmpty()) throw IllegalStateException("AGC 应用 App ID（appId）不能为空。")
+        appId = value
+        prefs.edit().putString(KEY_APP_ID, value).apply()
+    }
+
+    fun setAuthMode(mode: String) {
+        val clean = if (mode == AUTH_MODE_SERVICE_ACCOUNT) AUTH_MODE_SERVICE_ACCOUNT else AUTH_MODE_OAUTH
+        authMode = clean
+        prefs.edit().putString(KEY_AUTH_MODE, clean).apply()
+    }
+
+    suspend fun importServiceAccount(jsonText: String, appIdInput: String) {
+        val app = appIdInput.trim()
+        if (app.isEmpty()) throw IllegalStateException("请填写 AGC 应用 App ID（appId）。")
+        val cleanJson = jsonText.trim()
+        val parsed = try {
+            JSONObject(cleanJson)
+        } catch (e: Exception) {
+            throw IllegalStateException("Service Account JSON 解析失败：${e.message ?: "格式不正确"}")
+        }
+        val keyId = parsed.optString("key_id", "").trim()
+        val privateKey = parsed.optString("private_key", "").trim()
+        val subAccount = parsed.optString("sub_account", "").trim()
+        if (keyId.isEmpty() || privateKey.isEmpty() || subAccount.isEmpty()) {
+            throw IllegalStateException("Service Account JSON 缺少 key_id、private_key 或 sub_account。")
+        }
+        transport.serviceAccountJwt(cleanJson)
+        val sealed = seal(cleanJson, KEY_SA_CIPHER)
+        saKeyId = keyId
+        saSubAccount = subAccount
+        appId = app
+        authMode = AUTH_MODE_SERVICE_ACCOUNT
+        prefs.edit()
+            .putString(KEY_SA_CIPHER, sealed)
+            .putString(KEY_SA_KEY_ID, keyId)
+            .putString(KEY_SA_SUB_ACCOUNT, subAccount)
+            .putString(KEY_APP_ID, app)
+            .putString(KEY_AUTH_MODE, AUTH_MODE_SERVICE_ACCOUNT)
+            .apply()
+    }
+
+    fun clearServiceAccount() {
+        saKeyId = ""
+        saSubAccount = ""
+        val editor = prefs.edit().remove(KEY_SA_CIPHER).remove(KEY_SA_KEY_ID).remove(KEY_SA_SUB_ACCOUNT)
+        if (authMode == AUTH_MODE_SERVICE_ACCOUNT) {
+            authMode = AUTH_MODE_OAUTH
+            editor.putString(KEY_AUTH_MODE, AUTH_MODE_OAUTH)
+        }
+        editor.apply()
+    }
+
+    fun getMeta(key: String, fallback: String): String {
+        if (metaCache.containsKey(key)) return metaCache[key] ?: fallback
+        val value = prefs.getString(key, fallback) ?: fallback
+        metaCache[key] = value
+        return value
+    }
+
+    fun setMeta(key: String, value: String) {
+        metaCache[key] = value
+        prefs.edit().putString(key, value).apply()
+    }
+
+    private fun generateState(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun authorizeUrl(state: String): String {
+        var url = "$OAUTH_AUTHORIZE_URL?response_type=code&client_id=${encodeForm(clientId)}" +
+            "&redirect_uri=${encodeForm(redirectUri)}&scope=openid+profile&access_type=offline"
+        if (state.isNotEmpty()) url += "&state=${encodeForm(state)}"
+        return url
+    }
+
+    private fun openBrowser(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        } catch (e: Exception) {
+            throw IllegalStateException("无法在系统浏览器中打开登录页：${e.message ?: "未知错误"}")
+        }
+    }
+
+    /** 返回 "auto" 表示本机回环自动回调，"manual" 表示需手动粘贴授权码。 */
+    fun beginLogin(): String {
+        if (!isConfigured()) {
+            throw IllegalStateException("请先填写并保存 client_id 与回调地址。")
+        }
+        val loopback = parseLoopback(redirectUri)
+        if (loopback == null) {
+            openBrowser(authorizeUrl(""))
+            return "manual"
+        }
+        val state = generateState()
+        transport.oauthStart(loopback.port, loopback.path, state)
+        try {
+            openBrowser(authorizeUrl(state))
+        } catch (e: Exception) {
+            transport.oauthStop()
+            throw e
+        }
+        return "auto"
+    }
+
+    fun cancelLogin() {
+        transport.oauthStop()
+    }
+
+    suspend fun pollLogin(): PollOutcome {
+        val raw = transport.oauthPoll()
+        if (raw == "pending") return PollOutcome("pending", "")
+        if (raw == "idle") return PollOutcome("idle", "")
+        if (raw.startsWith("ok:")) {
+            val code = raw.substring(3)
+            transport.oauthStop()
+            return try {
+                submitCode(code)
+                PollOutcome("success", "")
+            } catch (e: Exception) {
+                PollOutcome("error", e.message ?: "登录失败")
+            }
+        }
+        if (raw.startsWith("err:")) {
+            transport.oauthStop()
+            return PollOutcome("error", raw.substring(4))
+        }
+        return PollOutcome("error", "登录回调状态未知")
+    }
+
+    suspend fun submitCode(code: String) {
+        val clean = code.trim()
+        if (clean.isEmpty()) throw IllegalStateException("授权码不能为空。")
+        if (!isConfigured()) throw IllegalStateException("请先填写并保存 client_id 与回调地址。")
+        var body = "grant_type=authorization_code&code=${encodeForm(clean)}" +
+            "&client_id=${encodeForm(clientId)}&redirect_uri=${encodeForm(redirectUri)}"
+        if (clientSecret.isNotEmpty()) body += "&client_secret=${encodeForm(clientSecret)}"
+        val headers = mapOf(
+            "Content-Type" to "application/x-www-form-urlencoded",
+            "Accept" to "application/json",
+        )
+        val result = withContext(Dispatchers.IO) {
+            try {
+                requestText(OAUTH_TOKEN_URL, "POST", headers, body)
+            } catch (e: IOException) {
+                throw IllegalStateException("无法连接华为登录服务：${e.message ?: "网络错误"}")
+            }
+        }
+        if (result.status !in 200..299) {
+            throw IllegalStateException("登录换取令牌失败：${agcErrorMessage(result.status, result.text)}")
+        }
+        val parsed = try {
+            JSONObject(result.text)
+        } catch (e: Exception) {
+            throw IllegalStateException("登录响应解析失败，请稍后重试。")
+        }
+        val access = parsed.optString("access_token", "")
+        if (access.isEmpty()) throw IllegalStateException("登录响应缺少 access_token，请稍后重试。")
+        val expiresIn = if (parsed.has("expires_in") && !parsed.isNull("expires_in")) {
+            parsed.optLong("expires_in", 3600L)
+        } else {
+            3600L
+        }
+        val stored = TokenData(
+            accessToken = access,
+            refreshToken = parsed.optString("refresh_token", ""),
+            expiresAt = nowUnix() + expiresIn,
+        )
+        storeToken(stored)
+        token = stored
+        authMode = AUTH_MODE_OAUTH
+        prefs.edit().putString(KEY_AUTH_MODE, AUTH_MODE_OAUTH).apply()
+    }
+
+    /** 返回有效 access token；过期前 120 秒内自动使用 refresh_token 续期。 */
+    suspend fun ensureToken(): TokenData {
+        val current = token ?: throw IllegalStateException("尚未登录华为账号，请先在设置中登录或导入 Service Account。")
+        if (current.accessToken.isNotEmpty() && current.expiresAt > nowUnix() + 120) {
+            return current
+        }
+        if (current.refreshToken.isEmpty()) {
+            if (current.accessToken.isNotEmpty() && current.expiresAt > nowUnix()) return current
+            throw IllegalStateException("登录已过期，请重新登录华为账号。")
+        }
+        var body = "grant_type=refresh_token&client_id=${encodeForm(clientId)}" +
+            "&refresh_token=${encodeForm(current.refreshToken)}"
+        if (clientSecret.isNotEmpty()) body += "&client_secret=${encodeForm(clientSecret)}"
+        val headers = mapOf(
+            "Content-Type" to "application/x-www-form-urlencoded",
+            "Accept" to "application/json",
+        )
+        val result = withContext(Dispatchers.IO) {
+            try {
+                requestText(OAUTH_TOKEN_URL, "POST", headers, body)
+            } catch (e: IOException) {
+                throw IllegalStateException("登录续期失败：无法连接华为登录服务（${e.message ?: "网络错误"}），请检查网络后重试。")
+            }
+        }
+        if (result.status !in 200..299) {
+            throw IllegalStateException("登录续期失败，请重新登录华为账号：${agcErrorMessage(result.status, result.text)}")
+        }
+        val parsed = try {
+            JSONObject(result.text)
+        } catch (e: Exception) {
+            throw IllegalStateException("登录续期响应解析失败，请重新登录华为账号。")
+        }
+        val access = parsed.optString("access_token", "")
+        if (access.isEmpty()) throw IllegalStateException("登录续期响应缺少 access_token，请重新登录华为账号。")
+        val expiresIn = if (parsed.has("expires_in") && !parsed.isNull("expires_in")) {
+            parsed.optLong("expires_in", 3600L)
+        } else {
+            3600L
+        }
+        val refreshed = parsed.optString("refresh_token", "").takeIf { it.isNotEmpty() } ?: current.refreshToken
+        val updated = TokenData(
+            accessToken = access,
+            refreshToken = refreshed,
+            expiresAt = nowUnix() + expiresIn,
+        )
+        storeToken(updated)
+        token = updated
+        return updated
+    }
+
+    fun requireToken(): TokenData {
+        val current = token
+        if (current == null || (current.expiresAt <= nowUnix() && current.refreshToken.isEmpty())) {
+            throw IllegalStateException("尚未登录或登录已过期，请重新登录华为账号。")
+        }
+        return current
+    }
+
+    fun logout() {
+        transport.oauthStop()
+        token = null
+        prefs.edit().remove(TOKEN_KEY).apply()
+        if (authMode == AUTH_MODE_OAUTH) {
+            prefs.edit().remove(KEY_AUTH_MODE).apply()
+        }
+    }
+
+    private fun keystoreKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    private fun seal(plainText: String, storeKey: String): String {
+        try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, keystoreKey())
+            val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val body = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            return "$iv:$body"
+        } catch (e: Exception) {
+            throw IllegalStateException("保存敏感配置失败：${e.message ?: "未知错误"}")
+        }
+    }
+
+    private fun openSealed(storeKey: String, rawValue: String? = null): String? {
+        return runCatching {
+            val raw = rawValue ?: prefs.getString(storeKey, null) ?: return null
+            val parts = raw.split(":")
+            if (parts.size != 2) return null
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val body = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun storeToken(data: TokenData) {
+        val payload = JSONObject()
+            .put("accessToken", data.accessToken)
+            .put("refreshToken", data.refreshToken)
+            .put("expiresAt", data.expiresAt)
+            .toString()
+        val raw = seal(payload, TOKEN_KEY)
+        prefs.edit().putString(TOKEN_KEY, raw).apply()
+    }
+
+    private fun loadStoredToken(): TokenData? {
+        val text = openSealed(TOKEN_KEY) ?: return null
+        return runCatching {
+            val parsed = JSONObject(text)
+            val access = parsed.optString("accessToken", "")
+            val refresh = parsed.optString("refreshToken", "")
+            val expiresAt = parsed.optLong("expiresAt", 0L)
+            if (access.isEmpty() && refresh.isEmpty()) return null
+            TokenData(
+                accessToken = access,
+                refreshToken = refresh,
+                expiresAt = expiresAt,
+            )
+        }.getOrNull()
+    }
+
+    private fun checkAgcEnvelope(value: JSONObject) {
+        val ret = value.optJSONObject("ret")
+        if (ret != null) {
+            val code = ret.opt("code")?.toString()?.trim().orEmpty()
+            if (code.isNotEmpty() && code != "0") {
+                val msg = ret.optString("msg", ret.optString("message", "未知错误"))
+                throw AgcException(code, mapAgcError(code, msg))
+            }
+            return
+        }
+        if (value.has("code") && !value.isNull("code")) {
+            val code = value.opt("code")?.toString()?.trim().orEmpty()
+            if (code.isNotEmpty() && code != "0" && code != "200") {
+                val msg = value.optString("message", value.optString("msg", "未知错误"))
+                throw AgcException(code, mapAgcError(code, msg))
+            }
+        }
+    }
+
+    private fun extractErrorDetail(value: JSONObject): String? {
+        val ret = value.optJSONObject("ret")
+        if (ret != null) {
+            val msg = ret.optString("msg", ret.optString("message", ""))
+            if (msg.isNotEmpty()) {
+                val code = ret.opt("code")?.toString()?.trim().orEmpty()
+                return if (code.isEmpty()) msg else "$msg（$code）"
+            }
+        }
+        return value.optString("message", value.optString("msg", "")).takeIf { it.isNotEmpty() }
+    }
+
+    private suspend fun authHeaders(): Map<String, String> {
+        if (authMode == AUTH_MODE_SERVICE_ACCOUNT) {
+            if (!isServiceAccountConfigured()) {
+                throw IllegalStateException("尚未导入 Service Account 凭据，请在设置中导入。")
+            }
+            val json = openSealed(KEY_SA_CIPHER)
+                ?: throw IllegalStateException("Service Account 凭据无法读取，请重新导入。")
+            val jwt = transport.serviceAccountJwt(json)
+            return mapOf(
+                "Authorization" to "Bearer $jwt",
+                "Accept" to "application/json",
+            )
+        }
+        val current = ensureToken()
+        return mapOf(
+            "Authorization" to "Bearer ${current.accessToken}",
+            "client_id" to clientId,
+            "Accept" to "application/json",
+        )
+    }
+
+    /** 调用官方 AGC Connect API（统一支持 Service Account 与 OAuth），返回原始 JSON 文本。 */
+    suspend fun agcSend(method: String, path: String, body: String? = null): String {
+        val headers = authHeaders().toMutableMap()
+        if (body != null) headers["Content-Type"] = "application/json"
+        val result = withContext(Dispatchers.IO) {
+            try {
+                requestText("$AGC_BASE_URL$path", method, headers, body)
+            } catch (e: IOException) {
+                throw IllegalStateException("无法连接华为 AGC 服务：${e.message ?: "网络错误"}")
+            }
+        }
+        if (result.status == 401) {
+            throw IllegalStateException("登录已失效，请重新登录华为账号或检查 Service Account 凭据。")
+        }
+        if (result.status == 403 && !result.text.contains("\"code\"") && !result.text.contains("\"ret\"")) {
+            throw IllegalStateException("请求被拒绝：当前网络区域可能不受支持，或账号权限不足。")
+        }
+        val parsed = runCatching { JSONObject(result.text) }.getOrNull()
+        if (parsed != null) checkAgcEnvelope(parsed)
+        if (result.status !in 200..299) {
+            val detail = parsed?.let { extractErrorDetail(it) } ?: truncate(result.text, 200)
+            throw IllegalStateException("AGC 请求失败（HTTP ${result.status}）：$detail")
+        }
+        if (parsed == null) {
+            throw IllegalStateException("AGC 响应解析失败：${truncate(result.text, 200)}")
+        }
+        return result.text
+    }
+
+    /** 下载 AGC 返回的证书 / Profile 临时下载地址。 */
+    suspend fun agcDownload(url: String, label: String): ByteArray {
+        if (url.trim().isEmpty()) throw IllegalStateException("AGC 未返回${label}下载地址。")
+        return withContext(Dispatchers.IO) {
+            val conn = URL(url.trim()).openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 30000
+                conn.readTimeout = 30000
+                conn.instanceFollowRedirects = true
+                conn.useCaches = false
+                val status = conn.responseCode
+                if (status !in 200..299) {
+                    val detail = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    throw IllegalStateException("下载${label}失败（HTTP $status）：${truncate(detail, 160)}")
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.isEmpty()) throw IllegalStateException("下载${label}内容为空。")
+                bytes
+            } catch (e: IOException) {
+                throw IllegalStateException("下载${label}失败：${e.message ?: "网络错误"}")
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+}

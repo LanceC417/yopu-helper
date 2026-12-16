@@ -1,12 +1,41 @@
 node_modules/
 dist/
-src-tauri/target/
-src-tauri/gen/
+**/src-tauri/target/
+**/src-tauri/gen/
 *.log
 .DS_Store
+
 # 签名材料与凭证绝不入库
 *.p12
 *.cer
 *.p7b
 *.csr
+*.pem
+*.jks
+*.keystore
 .env
+.env.*
+
+# Android
+apps/android/.gradle/
+apps/android/local.properties
+captures/
+*.apk
+*.aab
+
+# HarmonyOS
+apps/harmony/.hvigor/
+apps/harmony/oh_modules/
+**/oh_modules/
+apps/harmony/local.properties
+apps/harmony/.idea/
+*.hap
+*.app
+
+# 构建产物
+**/build/
+apps/harmony/native/**/target/
+
+# 本地调试签名配置
+apps/harmony/.sign/
+**/.cxx/
