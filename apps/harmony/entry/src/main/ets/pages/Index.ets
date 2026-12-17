@@ -1,22 +1,26 @@
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { LengthMetrics, uiMaterial, window } from '@kit.ArkUI';
+import { LengthMetrics, uiMaterial } from '@kit.ArkUI';
 import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { HapInfo, pickHap } from '../hap/HapStore';
+import { HapCopyStage, HapInfo, pickHap } from '../hap/HapStore';
 import { HdcTransport, createHdcTransport } from '../hdc/HdcTransport';
 import { AUTH_MODE_SERVICE_ACCOUNT, AuthService, DEFAULT_REDIRECT_URI } from '../services/AuthService';
-import { PickedMaterial, pickMaterial, removeMaterial } from '../services/MaterialStore';
+import { cleanupStaleImports, PickedMaterial, pickMaterial, removeMaterial } from '../services/MaterialStore';
 import { EventLog, SignResult, SigningService } from '../services/SigningService';
+import {
+  appIdGuideNeeded, applyConnectResult, emptySlots, ImportSlots, onAddressEdited,
+  resolveInstallTarget, slotReplaced, slotsReleased
+} from '../utils/PageGuards';
 import { AppStrings, formatString, getStrings } from '../i18n/AppStrings';
 import { Palette, LIGHT_PALETTE, DARK_PALETTE } from '../theme/Palette';
-import { controlMaterial, immersiveSupported, SelectSurface } from '../theme/Material';
+import { controlMaterial, immersiveSupported, SelectSurface, titleMaterial } from '../theme/Material';
 
 const SPLASH_HOLD_MS: number = 1000;
 const SPLASH_FADE_MS: number = 200;
 const SPLASH_ICON_PX: number = 256;
 const HEADER_ROW_HEIGHT: number = 64;
-const GITHUB_URL: string = 'https://github.com/LanceC417/youpu-helper';
+const GITHUB_URL: string = 'https://github.com/LanceC417/yopu-helper';
 const DONATE_URL: string = 'https://github.com/sponsors/LanceC417';
 const THEME_MODES: string[] = ['system', 'light', 'dark'];
 const LANGUAGE_MODES: string[] = ['system', 'zh', 'en'];
@@ -29,6 +33,18 @@ interface LinkRowParams {
 
 interface SectionTitleParams {
   title: string;
+}
+
+interface LegacyConflictView {
+  pending: boolean;
+  keyId: string;
+  subAccount: string;
+  previousAppId: string;
+  appIdInput: string;
+  error: string;
+  message: string;
+  busy: boolean;
+  canConfirm: boolean;
 }
 
 interface StepChipParams {
@@ -101,7 +117,19 @@ struct Index {
   @State oauthSecretInput: string = '';
   @State oauthHasSecret: boolean = false;
   @State signingReady: boolean = false;
+  // 第四轮：偏好存储未就绪时失败关闭，不显示旧的可操作状态，也不发起迁移/提交/清理。
+  @State storageReady: boolean = false;
+  @State storageError: string = '';
+  // R7：旧版 Service Account 主体冲突仅保存在内存中；确认输入始终独立于旧偏好值。
+  @State legacyConflictPending: boolean = false;
+  @State legacyConflictKeyId: string = '';
+  @State legacyConflictSubAccount: string = '';
+  @State legacyConflictPreviousAppId: string = '';
+  @State legacyConflictAppIdInput: string = '';
+  @State legacyConflictError: string = '';
+  @State legacyConflictMessage: string = '';
   @State importedReady: boolean = false;
+  @State signingSource: string = '';
   @State p12Name: string = '';
   @State p12Path: string = '';
   @State p7bName: string = '';
@@ -112,28 +140,245 @@ struct Index {
   @State importMessage: string = '';
   @State renewalStatus: string = 'none';
   @State renewalDays: number = 0;
-  @State renewalSource: string = 'online';
+  @State renewalSource: string = '';
+  // P0-5：输入地址与已确认目标分离，偏离即禁用安装类操作。
+  @State targetStale: boolean = false;
+  // P0-5：连接发起单调令牌，乱序迟到结果不得覆盖新目标。
+  private connectEpoch: number = 0;
 
   private transport: HdcTransport | null = null;
   private auth: AuthService | null = null;
   private signing: SigningService | null = null;
+  private storageCleanupDone: boolean = false;
   private ctx: common.UIAbilityContext | null = null;
   private prefs: preferences.Preferences | null = null;
   private splashTimerStarted: boolean = false;
+  private splashHoldTimerId: number = -1;
+  private splashFadeTimerId: number = -1;
+  private toastTimerId: number = -1;
+  // 统一导航：原生返回由 Navigation/NavDestination 消费，activeTab 仅做内容切换的派生状态。
+  private navPathStack: NavPathStack = new NavPathStack();
+  private mainScroller: Scroller = new Scroller();
+  private settingsScroller: Scroller = new Scroller();
+  @State toastMessage: string = '';
+  @State showClearTarget: string = '';
+  @State mainScrollOffset: number = 0;
+  @State settingsScrollOffset: number = 0;
 
   aboutToAppear(): void {
     const host: common.Context | undefined = this.getUIContext().getHostContext();
     if (host !== undefined) {
       this.ctx = host as common.UIAbilityContext;
-      this.transport = createHdcTransport(this.ctx);
-      this.auth = new AuthService(this.ctx, this.transport);
-      this.signing = new SigningService(this.ctx, this.transport, this.auth);
-      this.initAccount();
+      this.bootServices();
     }
     this.readVersion();
     this.locale = this.systemLocale();
     this.syncSystemTheme();
     this.preloadSettings();
+  }
+
+  // 服务初始化时序（P0-2）：先创建传输与账号服务，等账号来源加载成功后再创建
+  // 签名服务（其构造期迁移需要读到旧来源归属），最后做一次启动清理。
+  private async bootServices(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = this.ctx;
+    if (ctx === null) {
+      return;
+    }
+    const transport: HdcTransport = createHdcTransport(ctx);
+    const auth: AuthService = new AuthService(ctx, transport);
+    this.transport = transport;
+    this.auth = auth;
+    await this.initAccount();
+  }
+
+  private storageBlockedMessage(fallback: string): string {
+    return this.storageError !== '' ? this.storageError : fallback;
+  }
+
+  private rejectIfStorageUnavailable(settings: boolean): boolean {
+    if (this.storageReady) {
+      return false;
+    }
+    const s: AppStrings = this.strings();
+    const message: string = this.storageBlockedMessage(s.refreshFailed);
+    if (settings) {
+      this.accountError = '';
+      this.accountMessage = '';
+      this.importError = message;
+      this.importMessage = '';
+    } else {
+      this.error = message;
+      this.message = '';
+    }
+    return true;
+  }
+
+  private markStorageUnavailable(err: Error): void {
+    this.storageReady = false;
+    this.storageError = this.errorText(err, this.strings().refreshFailed);
+    this.signingReady = false;
+    this.importedReady = false;
+    this.loggedIn = false;
+    this.waitingLogin = false;
+    this.saConfigured = false;
+    this.saKeyId = '';
+    this.saSubAccount = '';
+    this.saAppIdInput = '';
+    this.oauthHasSecret = false;
+    this.renewalStatus = 'none';
+    this.renewalDays = 0;
+    this.renewalSource = '';
+    this.signingSource = '';
+    this.profileExpiresAt = 0;
+    this.legacyConflictMessage = '';
+  }
+
+  private getLegacyConflictView(): LegacyConflictView {
+    return {
+      pending: this.legacyConflictPending,
+      keyId: this.legacyConflictKeyId,
+      subAccount: this.legacyConflictSubAccount,
+      previousAppId: this.legacyConflictPreviousAppId,
+      appIdInput: this.legacyConflictAppIdInput,
+      error: this.legacyConflictError,
+      message: this.legacyConflictMessage,
+      busy: this.accountBusy,
+      canConfirm: this.legacyConflictPending && !this.accountBusy &&
+        this.legacyConflictAppIdInput.trim() !== ''
+    };
+  }
+
+  private async confirmLegacyRebind(): Promise<void> {
+    if (this.accountBusy) {
+      return;
+    }
+    const auth: AuthService | null = this.auth;
+    if (auth === null || !this.legacyConflictPending) {
+      return;
+    }
+    const s: AppStrings = this.strings();
+    const appId: string = this.legacyConflictAppIdInput.trim();
+    if (appId === '') {
+      this.legacyConflictError = s.legacyRebindRequired;
+      this.legacyConflictMessage = '';
+      return;
+    }
+    this.accountBusy = true;
+    this.legacyConflictError = '';
+    this.legacyConflictMessage = '';
+    this.accountError = '';
+    this.accountMessage = '';
+    this.error = '';
+    this.message = '';
+    try {
+      await auth.confirmLegacyServiceAccountAppId(appId);
+      // 确认成功不等于账号/签名可用：必须重新完成严格初始化与签名只读状态恢复。
+      await this.initAccount();
+      if (this.storageReady) {
+        this.legacyConflictMessage = s.legacyRebindSuccess;
+      }
+    } catch (err) {
+      // 失败保留 pending、用户输入与原凭据/材料，允许修改后再次确认。
+      this.legacyConflictError = this.errorText(err as Error, s.legacyRebindFailed);
+    } finally {
+      this.accountBusy = false;
+    }
+  }
+
+  private async retryStorage(): Promise<void> {
+    if (this.accountBusy) {
+      return;
+    }
+    this.accountBusy = true;
+    this.accountError = '';
+    this.accountMessage = '';
+    this.error = '';
+    this.message = '';
+    try {
+      await this.initAccount();
+    } finally {
+      this.accountBusy = false;
+    }
+  }
+
+  // 当前选材槽快照（P0-1）：p12/p7b/SA JSON 各占独立会话目录。
+  private pendingSlots(): ImportSlots {
+    return { p12: this.p12Path, p7b: this.p7bPath, saJson: this.saJsonPath };
+  }
+
+  private applySlotChange(slots: ImportSlots): void {
+    this.p12Path = slots.p12;
+    this.p7bPath = slots.p7b;
+    this.saJsonPath = slots.saJson;
+    if (slots.p12 === '') {
+      this.p12Name = '';
+    }
+    if (slots.p7b === '') {
+      this.p7bName = '';
+    }
+    if (slots.saJson === '') {
+      this.saJsonName = '';
+    }
+  }
+
+  private releaseSlotPaths(paths: string[]): void {
+    for (let i = 0; i < paths.length; i++) {
+      removeMaterial(paths[i]);
+    }
+  }
+
+  // 按会话释放未导入的选材（P0-1）：导入成功/失败、取消、页面隐藏时调用。
+  // which=signing 仅释放 p12/p7b，which=sa 仅释放 SA JSON，which=all 释放全部。
+  private dropSlotFiles(which: string): void {
+    const current: ImportSlots = this.pendingSlots();
+    let scope: ImportSlots = { p12: '', p7b: '', saJson: '' };
+    if (which === 'signing') {
+      scope = { p12: current.p12, p7b: current.p7b, saJson: '' };
+    } else if (which === 'sa') {
+      scope = { p12: '', p7b: '', saJson: current.saJson };
+    } else {
+      scope = current;
+    }
+    const done = slotsReleased(scope);
+    this.releaseSlotPaths(done.release);
+    if (which === 'signing') {
+      this.p12Path = '';
+      this.p12Name = '';
+      this.p7bPath = '';
+      this.p7bName = '';
+    } else if (which === 'sa') {
+      this.saJsonPath = '';
+      this.saJsonName = '';
+    } else {
+      this.applySlotChange(done.slots);
+    }
+  }
+
+  private releasePendingSessions(): void {
+    if (this.importBusy || this.accountBusy) {
+      return;
+    }
+    this.dropSlotFiles('all');
+  }
+
+  // 统一导航：所有设置入口走这里，保证 activeTab 与 navPathStack 同步。
+  private goSettings(): void {
+    if (this.activeTab === 1) {
+      return;
+    }
+    this.activeTab = 1;
+    try {
+      this.navPathStack.pushPath({ name: 'settings' });
+    } catch (err) {
+    }
+  }
+
+  private goMain(): void {
+    try {
+      this.navPathStack.pop();
+    } catch (err) {
+    }
+    this.activeTab = 0;
   }
 
   onPageShow(): void {
@@ -146,6 +391,21 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    try {
+      if (this.splashHoldTimerId >= 0) {
+        clearTimeout(this.splashHoldTimerId);
+      }
+      if (this.splashFadeTimerId >= 0) {
+        clearTimeout(this.splashFadeTimerId);
+      }
+      if (this.toastTimerId >= 0) {
+        clearTimeout(this.toastTimerId);
+      }
+    } catch (err) {
+    }
+    this.splashHoldTimerId = -1;
+    this.splashFadeTimerId = -1;
+    this.toastTimerId = -1;
     this.waitingLogin = false;
     if (this.auth !== null) {
       this.auth.cancelLogin();
@@ -153,14 +413,13 @@ struct Index {
     if (this.transport !== null) {
       this.transport.disconnect().catch(() => {});
     }
+    // 页面隐藏（换页/退出）时释放未导入的选材会话，避免 tmp-* 遗留。
+    this.releasePendingSessions();
   }
 
+  // 原生返回优先交由 Navigation/NavDestination 消费；仅启动页拦截。页签切换不再拦截返回。
   onBackPress(): boolean {
     if (this.splashVisible) {
-      return true;
-    }
-    if (this.activeTab !== 0) {
-      this.activeTab = 0;
       return true;
     }
     return false;
@@ -187,16 +446,19 @@ struct Index {
     });
   }
 
+  // 启动页非阻塞：preload 失败不阻断退出；定时器可清，避免后台回调。
   private scheduleSplashExit(): void {
     if (this.splashTimerStarted) {
       return;
     }
     this.splashTimerStarted = true;
-    setTimeout(() => {
+    this.splashHoldTimerId = setTimeout(() => {
       this.splashLeaving = true;
-      setTimeout(() => {
+      this.splashFadeTimerId = setTimeout(() => {
         this.splashVisible = false;
+        this.splashFadeTimerId = -1;
       }, SPLASH_FADE_MS);
+      this.splashHoldTimerId = -1;
     }, SPLASH_HOLD_MS);
   }
 
@@ -292,19 +554,60 @@ struct Index {
     this.updateSystemBars();
   }
 
+  // 系统栏唯一入口在 EntryAbility（2in1 跳过 immersive）：页面只发事件，不直写 window，避免重复调用与告警。
   private updateSystemBars(): void {
     if (this.ctx === null) {
       return;
     }
-    const contentColor: string = this.isDarkActive() ? '#FFFFFF' : '#000000';
-    window.getLastWindow(this.ctx).then((win: window.Window) => {
-      win.setWindowSystemBarProperties({
-        statusBarColor: '#00000000',
-        navigationBarColor: '#00000000',
-        statusBarContentColor: contentColor,
-        navigationBarContentColor: contentColor,
-      }).catch(() => {});
-    }).catch(() => {});
+    try {
+      const mode: number = this.isDarkActive() ?
+        ConfigurationConstant.ColorMode.COLOR_MODE_DARK : ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT;
+      this.ctx.eventHub.emit('yopuThemeModeChanged', mode);
+    } catch (err) {
+      // 事件发送失败时不阻塞页面渲染
+    }
+  }
+
+  private showToast(message: string): void {
+    if (message.length === 0) {
+      return;
+    }
+    try {
+      if (this.toastTimerId >= 0) {
+        clearTimeout(this.toastTimerId);
+      }
+    } catch (err) {
+    }
+    this.toastMessage = message;
+    this.toastTimerId = setTimeout(() => {
+      this.toastMessage = '';
+      this.toastTimerId = -1;
+    }, 1800);
+  }
+
+  // 清除类操作统一确认框：AlertDialog 确认后才执行，避免误触。
+  private confirmClear(title: string, onConfirm: () => void): void {
+    const confirmText: string = this.locale === 'en' ? 'Confirm' : '确认';
+    AlertDialog.show({
+      title: title,
+      message: this.locale === 'en' ? 'This action cannot be undone.' : '清除后不可恢复，请确认。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      buttons: [
+        {
+          value: this.strings().cancel,
+          action: () => {
+          }
+        },
+        {
+          value: confirmText,
+          fontColor: Color.Red,
+          action: () => {
+            onConfirm();
+          }
+        }
+      ]
+    });
   }
 
   private setThemeMode(mode: string): void {
@@ -369,10 +672,14 @@ struct Index {
   }
 
   private openExternal(url: string): void {
+    const failed: string = this.locale === 'en' ? 'Failed to open link' : '外链打开失败，请稍后重试';
     if (this.ctx === null) {
+      this.showToast(failed);
       return;
     }
-    this.ctx.openLink(url).catch(() => {});
+    this.ctx.openLink(url).catch(() => {
+      this.showToast(failed);
+    });
   }
 
   private pillFallback(): ResourceColor {
@@ -398,7 +705,7 @@ struct Index {
 
   private stepDone(step: number): boolean {
     if (step === 1) {
-      return this.connectedModel !== '';
+      return this.connectedModel !== '' && !this.targetStale;
     }
     if (step === 2) {
       return this.hapPath !== '';
@@ -421,6 +728,9 @@ struct Index {
     if (this.connectedModel === '') {
       return s.installHintConnect;
     }
+    if (this.targetStale) {
+      return s.targetStaleHint;
+    }
     if (this.hapPath === '') {
       return s.installHintPick;
     }
@@ -431,33 +741,17 @@ struct Index {
     return err.message !== '' ? err.message : fallback;
   }
 
-  private async refreshMain(): Promise<void> {
-    try {
-      this.syncSystemTheme();
-      this.updateSystemBars();
-      await new Promise<void>((resolve) => {
-        setTimeout(() => resolve(), 300);
-      });
-    } finally {
-      this.refreshingMain = false;
-    }
-  }
-
-  private async refreshSettings(): Promise<void> {
-    try {
-      this.syncSystemTheme();
-      await new Promise<void>((resolve) => {
-        setTimeout(() => resolve(), 300);
-      });
-    } finally {
-      this.refreshingSettings = false;
-    }
-  }
+  // 下拉刷新已移除：此前 Refresh 仅 sleep 300ms、无真实远端状态。
+  // 如需刷新请用页面内按钮（连接/签名/续期），其 busy 状态即为真实状态。
 
   private refreshProfileMeta(): void {
     const auth: AuthService | null = this.auth;
     if (auth === null) {
       this.profileExpiresAt = 0;
+      return;
+    }
+    if (this.signing !== null) {
+      this.profileExpiresAt = this.signing.profileExpiresAt();
       return;
     }
     const raw: string = auth.getMeta('signing_profile_expires_at', '0');
@@ -468,22 +762,38 @@ struct Index {
   private refreshSigningState(): void {
     const auth: AuthService | null = this.auth;
     const signing: SigningService | null = this.signing;
-    if (auth === null || signing === null) {
+    if (auth === null || signing === null || !this.storageReady) {
       return;
     }
-    this.authMode = auth.getAuthMode();
-    this.saKeyId = auth.getServiceAccountKeyId();
-    this.saSubAccount = auth.getServiceAccountSubAccount();
-    this.saConfigured = this.saKeyId !== '';
-    this.saAppIdInput = auth.getAppId();
-    this.oauthHasSecret = auth.hasClientSecret();
-    this.importedReady = signing.isImportedReady();
-    this.signingReady = signing.hasCredentials();
-    const renewal = signing.renewalStatus();
-    this.renewalStatus = renewal.status;
-    this.renewalDays = renewal.daysLeft;
-    this.renewalSource = renewal.source;
-    this.refreshProfileMeta();
+    try {
+      this.authMode = auth.getAuthMode();
+      this.saKeyId = auth.getServiceAccountKeyId();
+      this.saSubAccount = auth.getServiceAccountSubAccount();
+      this.saConfigured = this.saKeyId !== '';
+      this.saAppIdInput = auth.getAppId();
+      this.oauthHasSecret = auth.hasClientSecret();
+      this.importedReady = signing.isImportedReady();
+      this.signingSource = signing.currentSource() === 'imported' ? 'imported' : 'online';
+      this.signingReady = signing.hasCredentials();
+      const renewal = signing.renewalStatus();
+      this.renewalStatus = renewal.status;
+      this.renewalDays = renewal.daysLeft;
+      this.renewalSource = renewal.source;
+      this.refreshProfileMeta();
+    } catch (err) {
+      this.markStorageUnavailable(err as Error);
+    }
+  }
+
+  // 到期材料不可用于普通签装：导入材料引导重新导入，在线材料只保留明确的续签入口。
+  private signingUsable(): boolean {
+    return this.storageReady && this.signingReady && this.renewalStatus !== 'expired';
+  }
+
+  private expiryGuideText(): string {
+    const s: AppStrings = this.strings();
+    return this.signingSource === 'imported' ?
+      s.renewalExpired + ' ' + s.renewalHintImported : s.renewalExpired;
   }
 
   private signingStatusText(): string {
@@ -491,8 +801,14 @@ struct Index {
     if (!this.signingReady) {
       return s.signingNeedLogin;
     }
-    if (this.importedReady) {
+    if (this.renewalStatus === 'expired') {
+      return this.expiryGuideText();
+    }
+    if (this.signingSource === 'imported') {
       return s.signingReadyImported;
+    }
+    if (!this.loggedIn && this.authMode !== AUTH_MODE_SERVICE_ACCOUNT) {
+      return s.signingNeedLogin;
     }
     if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
       return s.signingReadyServiceAccount;
@@ -501,8 +817,8 @@ struct Index {
   }
 
   private accountSignedIn(): boolean {
-    if (this.importedReady) {
-      return true;
+    if (this.signingSource === 'imported') {
+      return this.importedReady;
     }
     if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
       return this.saConfigured;
@@ -512,7 +828,7 @@ struct Index {
 
   private accountStatusText(): string {
     const s: AppStrings = this.strings();
-    if (this.importedReady) {
+    if (this.signingSource === 'imported') {
       return s.signingReadyImported;
     }
     if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
@@ -523,23 +839,73 @@ struct Index {
 
   private async initAccount(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null) {
+    const ctx: common.UIAbilityContext | null = this.ctx;
+    const transport: HdcTransport | null = this.transport;
+    if (auth === null || ctx === null || transport === null) {
       return;
     }
+    // 恢复完成前不暴露任何旧登录/签名状态；归属冲突只在内存保留，不写入凭据或偏好。
+    const clearConflict = (): void => {
+      this.legacyConflictPending = false;
+      this.legacyConflictKeyId = '';
+      this.legacyConflictSubAccount = '';
+      this.legacyConflictPreviousAppId = '';
+      this.legacyConflictAppIdInput = '';
+      this.legacyConflictError = '';
+      this.legacyConflictMessage = '';
+    };
+    const refreshConflict = (): void => {
+      // 只有 AuthService 明确报告归属冲突才进入确认流程；普通读取/存储错误仍走重试。
+      try {
+        const conflict = auth.getLegacyAppIdConflict();
+        if (conflict !== null && conflict.required) {
+          this.legacyConflictPending = true;
+          this.legacyConflictKeyId = conflict.keyId;
+          this.legacyConflictSubAccount = conflict.subAccount;
+          this.legacyConflictPreviousAppId = conflict.previousAppId;
+          this.legacyConflictAppIdInput = '';
+          this.legacyConflictError = '';
+          this.legacyConflictMessage = '';
+          return;
+        }
+      } catch (ignored) {
+      }
+      clearConflict();
+    };
     try {
       await auth.init();
+      if (this.signing === null) {
+        this.signing = new SigningService(ctx, transport, auth);
+      }
+      // 必须先等提交日志恢复、迁移与残留回收完成，再开放页面状态和签装按钮。
+      await this.signing.initializeRecovery();
+      if (!this.storageCleanupDone) {
+        try {
+          // 仅在偏好存储确认就绪后清理历史残留会话；选材过程中不再全局清扫。
+          cleanupStaleImports(ctx);
+        } catch (err) {
+        }
+        this.storageCleanupDone = true;
+      }
+      this.storageReady = true;
+      this.storageError = '';
+      clearConflict();
       this.clientIdInput = auth.getClientId();
       this.redirectInput = auth.getRedirectUri();
       this.loggedIn = auth.isLoggedIn();
       this.refreshSigningState();
     } catch (err) {
-      this.loggedIn = false;
+      this.markStorageUnavailable(err as Error);
+      refreshConflict();
     }
   }
 
   private async saveAccountConfig(clearSecret: boolean = false): Promise<void> {
     const auth: AuthService | null = this.auth;
     if (auth === null || this.accountBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -568,6 +934,9 @@ struct Index {
     if (auth === null || this.accountBusy) {
       return;
     }
+    if (this.rejectIfStorageUnavailable(true)) {
+      return;
+    }
     this.accountError = '';
     this.accountMessage = '';
     try {
@@ -581,6 +950,9 @@ struct Index {
   private async saveAgcAppId(): Promise<void> {
     const auth: AuthService | null = this.auth;
     if (auth === null || this.accountBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -608,7 +980,10 @@ struct Index {
     try {
       const picked: PickedMaterial | null = await pickMaterial(ctx, '.json', 'service-account.json');
       if (picked !== null) {
-        this.saJsonPath = picked.path;
+        // 只替换 SA 槽位并释放其旧会话，其他选材槽位不受影响。
+        const change = slotReplaced(this.pendingSlots(), 'saJson', picked.path);
+        this.releaseSlotPaths(change.release);
+        this.applySlotChange(change.slots);
         this.saJsonName = picked.fileName;
       }
     } catch (err) {
@@ -621,6 +996,9 @@ struct Index {
     if (auth === null || this.accountBusy || this.saJsonPath === '') {
       return;
     }
+    if (this.rejectIfStorageUnavailable(true)) {
+      return;
+    }
     const s: AppStrings = this.strings();
     this.accountBusy = true;
     this.accountError = '';
@@ -628,12 +1006,13 @@ struct Index {
     try {
       const text: string = fs.readTextSync(this.saJsonPath);
       await auth.importServiceAccount(text, this.saAppIdInput);
-      removeMaterial(this.saJsonPath);
-      this.saJsonPath = '';
-      this.saJsonName = '';
+      // 导入成功按会话释放 SA 暂存。
+      this.dropSlotFiles('sa');
       this.refreshSigningState();
       this.accountMessage = s.saImportDone;
     } catch (err) {
+      // 导入失败同样释放 SA 会话，避免损坏暂存残留；用户重选后再试。
+      this.dropSlotFiles('sa');
       this.accountError = this.errorText(err as Error, s.saPickFileFailed);
     } finally {
       this.accountBusy = false;
@@ -643,6 +1022,9 @@ struct Index {
   private async clearServiceAccount(): Promise<void> {
     const auth: AuthService | null = this.auth;
     if (auth === null || this.accountBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -670,7 +1052,10 @@ struct Index {
     try {
       const picked: PickedMaterial | null = await pickMaterial(ctx, '.p12', 'source.p12');
       if (picked !== null) {
-        this.p12Path = picked.path;
+        // 只替换 p12 槽位并释放其旧会话，p7b 与 SA JSON 会话保留。
+        const change = slotReplaced(this.pendingSlots(), 'p12', picked.path);
+        this.releaseSlotPaths(change.release);
+        this.applySlotChange(change.slots);
         this.p12Name = picked.fileName;
       }
     } catch (err) {
@@ -688,7 +1073,10 @@ struct Index {
     try {
       const picked: PickedMaterial | null = await pickMaterial(ctx, '.p7b', 'source.p7b');
       if (picked !== null) {
-        this.p7bPath = picked.path;
+        // 只替换 p7b 槽位并释放其旧会话，p12 与 SA JSON 会话保留。
+        const change = slotReplaced(this.pendingSlots(), 'p7b', picked.path);
+        this.releaseSlotPaths(change.release);
+        this.applySlotChange(change.slots);
         this.p7bName = picked.fileName;
       }
     } catch (err) {
@@ -701,6 +1089,9 @@ struct Index {
     if (signing === null || this.importBusy) {
       return;
     }
+    if (this.rejectIfStorageUnavailable(true)) {
+      return;
+    }
     const s: AppStrings = this.strings();
     if (this.p12Path === '' || this.p7bPath === '' || this.p12Password === '') {
       this.importError = s.importSigningMissing;
@@ -711,16 +1102,14 @@ struct Index {
     this.importMessage = '';
     try {
       await signing.importMaterials(this.p12Path, this.p12Password, this.p7bPath);
-      removeMaterial(this.p12Path);
-      removeMaterial(this.p7bPath);
-      this.p12Path = '';
-      this.p12Name = '';
-      this.p7bPath = '';
-      this.p7bName = '';
+      // 导入成功按会话释放 p12/p7b 暂存（SA 槽位不受影响）。
+      this.dropSlotFiles('signing');
       this.p12Password = '';
       this.refreshSigningState();
       this.importMessage = s.importSigningDone;
     } catch (err) {
+      // 导入失败同样释放本次会话暂存：旧生效材料已由服务侧保留，重选后再试。
+      this.dropSlotFiles('signing');
       this.importError = this.errorText(err as Error, s.signInstallFailed);
     } finally {
       this.importBusy = false;
@@ -730,6 +1119,9 @@ struct Index {
   private async clearImportedSigning(): Promise<void> {
     const signing: SigningService | null = this.signing;
     if (signing === null || this.importBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     this.importBusy = true;
@@ -745,9 +1137,40 @@ struct Index {
     }
   }
 
+  private async switchSigningSource(useOnline: boolean): Promise<void> {
+    const signing: SigningService | null = this.signing;
+    if (signing === null || this.importBusy || this.busy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
+      return;
+    }
+    this.importBusy = true;
+    this.importError = '';
+    this.importMessage = '';
+    try {
+      if (useOnline) {
+        await signing.switchToOnline();
+      } else {
+        await signing.switchToImported();
+      }
+      this.refreshSigningState();
+      this.importMessage = useOnline ? this.strings().sourceSwitchedOnline :
+        this.strings().sourceSwitchedImported;
+    } catch (err) {
+      this.importError = this.errorText(err as Error, this.strings().signInstallFailed);
+      this.refreshSigningState();
+    } finally {
+      this.importBusy = false;
+    }
+  }
+
   private async startHuaweiLogin(): Promise<void> {
     const auth: AuthService | null = this.auth;
     if (auth === null || this.accountBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -825,6 +1248,9 @@ struct Index {
     if (auth === null || this.accountBusy || code === '') {
       return;
     }
+    if (this.rejectIfStorageUnavailable(true)) {
+      return;
+    }
     const s: AppStrings = this.strings();
     this.accountBusy = true;
     this.accountError = '';
@@ -846,6 +1272,9 @@ struct Index {
   private async logoutHuawei(): Promise<void> {
     const auth: AuthService | null = this.auth;
     if (auth === null || this.accountBusy) {
+      return;
+    }
+    if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -913,7 +1342,10 @@ struct Index {
     this.error = '';
     this.message = '';
     try {
-      const info: HapInfo | null = await pickHap(this.ctx);
+      // 异步复制进度以日志呈现：大 HAP 复制期间 busy 保持，UI 不被同步阻塞。
+      const info: HapInfo | null = await pickHap(this.ctx, (stage: HapCopyStage) => {
+        this.log(stage === 'copying' ? this.strings().hapCopying : this.strings().hapVerifying);
+      });
       if (info !== null) {
         this.hapName = info.fileName;
         this.hapPath = info.path;
@@ -947,16 +1379,33 @@ struct Index {
     this.busy = true;
     this.error = '';
     this.message = '';
+    // 每次发起递增令牌，迟到返回用令牌鉴别后丢弃，不覆盖新目标。
+    this.connectEpoch += 1;
+    const token: number = this.connectEpoch;
     try {
       this.log(formatString(s.logConnecting, [endpoint]));
       const model: string = await transport.connect(endpoint);
-      this.connectedModel = model;
-      this.connectedEndpoint = endpoint;
-      this.installed = false;
-      this.log(formatString(s.logConnected, [model]));
+      const applied = applyConnectResult(token, this.connectEpoch, true, endpoint, model);
+      if (applied === null) {
+        return;
+      }
+      this.connectedModel = applied.model;
+      this.connectedEndpoint = applied.endpoint;
+      this.installed = applied.installed;
+      this.targetStale = false;
+      this.message = '';
+      this.log(formatString(s.logConnected, [applied.model]));
     } catch (err) {
-      this.connectedModel = '';
-      this.connectedEndpoint = '';
+      const applied = applyConnectResult(token, this.connectEpoch, false, endpoint, '');
+      if (applied === null) {
+        return;
+      }
+      // 连接失败清旧可操作状态：目标/机型/完成标志/提示一并清空。
+      this.connectedModel = applied.model;
+      this.connectedEndpoint = applied.endpoint;
+      this.installed = applied.installed;
+      this.targetStale = false;
+      this.message = '';
       this.error = this.errorText(err as Error, s.connectFailed);
     } finally {
       this.busy = false;
@@ -965,16 +1414,25 @@ struct Index {
 
   private async directInstall(): Promise<void> {
     const transport: HdcTransport | null = this.transport;
-    if (this.busy || this.connectedEndpoint === '' || this.hapPath === '' || transport === null) {
+    if (this.busy || this.hapPath === '' || transport === null) {
       return;
     }
+    // 调用前复核目标：偏离或未连接直接返回，对旧目标调用数为 0。
+    const check = resolveInstallTarget(this.address, this.connectedEndpoint);
+    if (!check.ok) {
+      this.installed = false;
+      this.message = '';
+      this.error = check.stale ? this.strings().targetStaleHint : this.strings().installHintConnect;
+      return;
+    }
+    const target: string = check.target;
     const s: AppStrings = this.strings();
     this.busy = true;
     this.error = '';
     this.message = '';
     try {
       this.log(formatString(s.logInstalling, [this.hapName]));
-      const output: string = await transport.install(this.connectedEndpoint, this.hapPath);
+      const output: string = await transport.install(target, this.hapPath);
       if (output !== '') {
         this.log(output.trim());
       }
@@ -991,15 +1449,45 @@ struct Index {
   private async signAndInstall(forceRenew: boolean = false): Promise<void> {
     const transport: HdcTransport | null = this.transport;
     const signing: SigningService | null = this.signing;
-    if (this.busy || this.connectedEndpoint === '' || this.hapPath === '' ||
-      transport === null || signing === null) {
+    if (this.busy || this.hapPath === '' || transport === null || signing === null) {
       return;
     }
+    if (this.rejectIfStorageUnavailable(false)) {
+      return;
+    }
+    // 调用前复核目标并锁定本次目标与来源：偏离或未连接直接返回。
+    const check = resolveInstallTarget(this.address, this.connectedEndpoint);
+    if (!check.ok) {
+      this.installed = false;
+      this.message = '';
+      this.error = check.stale ? this.strings().targetStaleHint : this.strings().installHintConnect;
+      return;
+    }
+    const target: string = check.target;
     const s: AppStrings = this.strings();
+    // 点击时先重读真实来源；如果与用户刚才看到的来源不同，只更新页面并要求再次确认。
+    const displayedSource: string = this.signingSource;
     this.refreshSigningState();
+    if (this.rejectIfStorageUnavailable(false)) {
+      return;
+    }
+    const confirmedSource: string = this.signingSource;
+    if (confirmedSource === '' || confirmedSource !== displayedSource) {
+      this.error = this.locale === 'en' ?
+        'The signing source has changed. Review the updated source and click again to confirm.' :
+        '签名材料来源已变更，请确认更新后的来源，再次点击签装以继续。';
+      return;
+    }
     if (!signing.hasCredentials()) {
       this.error = s.signingNeedLogin;
-      this.activeTab = 1;
+      this.goSettings();
+      return;
+    }
+    if (!forceRenew && this.renewalStatus === 'expired') {
+      this.error = this.expiryGuideText();
+      if (this.signingSource === 'imported') {
+        this.goSettings();
+      }
       return;
     }
     this.busy = true;
@@ -1013,7 +1501,7 @@ struct Index {
         this.handleSigningLog(event, detail);
       };
       const result: SignResult = await signing.signAndInstall(
-        this.connectedEndpoint, this.connectedModel, this.hapPath, this.hapName, eventLog);
+        target, this.connectedModel, this.hapPath, this.hapName, eventLog, confirmedSource);
       this.installed = true;
       this.profileExpiresAt = result.expiresAt;
       this.message = forceRenew ? s.renewDone : s.signInstallDone;
@@ -1024,6 +1512,132 @@ struct Index {
       this.busy = false;
       this.refreshSigningState();
     }
+  }
+
+  @Builder
+  StorageGateBanner() {
+    if (!this.storageReady) {
+      Column({ space: 8 }) {
+        Text(this.storageError !== '' ? this.storageError : this.strings().refreshFailed)
+          .fontSize(12.5)
+          .fontColor(this.palette().error)
+          .lineHeight(18)
+          .width('100%')
+        Button(this.locale === 'en' ? 'Retry' : '重试')
+          .enabled(!this.accountBusy)
+          .width('100%')
+          .height(38)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().primary)
+          .backgroundColor(this.palette().primaryContainer)
+          .borderRadius(12)
+          .onClick(() => {
+            this.retryStorage();
+          })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding(14)
+      .backgroundColor(this.palette().surface)
+      .borderRadius(18)
+    }
+  }
+
+  @Builder
+  LegacyRebindGate() {
+    Column({ space: 12 }) {
+      Text(this.strings().legacyRebindTitle)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette().fg)
+        .width('100%')
+      Text(this.storageError !== '' ? this.storageError : this.strings().refreshFailed)
+        .fontSize(12.5)
+        .fontColor(this.palette().error)
+        .lineHeight(18)
+        .width('100%')
+      Text(this.strings().legacyRebindDescription)
+        .fontSize(12.5)
+        .fontColor(this.palette().muted)
+        .lineHeight(19)
+        .width('100%')
+      Text(this.strings().legacyRebindIdentityLabel)
+        .fontSize(12)
+        .fontColor(this.palette().muted)
+        .width('100%')
+      Text(`${this.legacyConflictKeyId} / ${this.legacyConflictSubAccount}`)
+        .fontSize(13.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette().fg)
+        .width('100%')
+      Text(this.strings().legacyRebindPreviousLabel)
+        .fontSize(12)
+        .fontColor(this.palette().muted)
+        .lineHeight(18)
+        .width('100%')
+      Text(this.legacyConflictPreviousAppId !== '' ? this.legacyConflictPreviousAppId : '—')
+        .fontSize(13)
+        .fontColor(this.palette().muted)
+        .width('100%')
+      Text(this.strings().legacyRebindSafetyNote)
+        .fontSize(12)
+        .fontColor(this.palette().muted)
+        .lineHeight(18)
+        .width('100%')
+      Text(this.strings().legacyRebindAppIdLabel)
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette().fg)
+        .width('100%')
+      TextInput({ placeholder: this.strings().legacyRebindAppIdPlaceholder, text: this.legacyConflictAppIdInput })
+        .onChange((value: string) => {
+          this.legacyConflictAppIdInput = value;
+          if (this.legacyConflictError !== '') {
+            this.legacyConflictError = '';
+          }
+        })
+        .enabled(!this.accountBusy)
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontColor(this.palette().fg)
+        .placeholderColor(this.palette().placeholder)
+        .backgroundColor(this.palette().surface2)
+        .borderRadius(12)
+        .padding({ left: 14, right: 14 })
+      Button(this.strings().legacyRebindConfirm)
+        .enabled(!this.accountBusy && this.legacyConflictAppIdInput.trim() !== '')
+        .width('100%')
+        .height(40)
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.palette().onPrimary)
+        .backgroundColor(this.palette().primary)
+        .borderRadius(12)
+        .onClick(() => {
+          this.confirmLegacyRebind();
+        })
+      if (this.legacyConflictError !== '') {
+        Text(this.legacyConflictError)
+          .fontSize(12)
+          .fontColor(this.palette().error)
+          .lineHeight(18)
+          .width('100%')
+      }
+      if (this.legacyConflictMessage !== '') {
+        Text(this.legacyConflictMessage)
+          .fontSize(12)
+          .fontColor(this.palette().primary)
+          .lineHeight(18)
+          .width('100%')
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding(16)
+    .backgroundColor(this.palette().surface)
+    .borderRadius(18)
   }
 
   @Builder
@@ -1042,6 +1656,31 @@ struct Index {
     .systemMaterial(controlMaterial())
     .accessibilityText(label)
     .onClick(action)
+  }
+
+  // 路由表 Builder：settings 与 main 各包一层 NavDestination。
+  // 系统返回/手势 pop 时 settings 经 onHidden/onBackPressed 把 activeTab 同步回首页，
+  // 不再出现“栈已空、页面仍停留在设置”的双状态漂移。main 分支不挂同步，避免压栈时被误触发。
+  @Builder
+  PageMap(name: string, param: Object) {
+    if (name === 'settings') {
+      NavDestination() {
+        this.SettingsPage()
+      }
+      .onHidden(() => {
+        this.activeTab = 0;
+        // 离开设置时释放尚未导入的选材副本；正在导入的会话由导入完成/失败路径释放。
+        this.releasePendingSessions();
+      })
+      .onBackPressed((): boolean => {
+        this.activeTab = 0;
+        return false;
+      })
+    } else {
+      NavDestination() {
+        this.MainPage()
+      }
+    }
   }
 
   @Builder
@@ -1067,12 +1706,12 @@ struct Index {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
         this.IconAction($r('sys.symbol.gearshape_fill'), this.strings().settings, () => {
-          this.activeTab = 1;
+          this.goSettings();
         })
       } else {
         Row({ space: 10 }) {
           this.IconAction($r('sys.symbol.chevron_left'), this.strings().back, () => {
-            this.activeTab = 0;
+            this.goMain();
           })
           Column({ space: 2 }) {
             Text(this.strings().settingsTitle)
@@ -1188,9 +1827,12 @@ struct Index {
 
   @Builder
   MainPage() {
-    Refresh({ refreshing: $$this.refreshingMain }) {
-      Scroll() {
-        Column({ space: 24 }) {
+    // 无真实远端列表可刷新：移除 Refresh，下拉不再做假等待；滚动位置由 mainScroller 保持。
+    Scroll(this.mainScroller) {
+      Column({ space: 24 }) {
+          if (!this.storageReady) {
+            this.StorageGateBanner()
+          }
           Column() {
             this.SectionTitle({ title: this.strings().flowTitle })
             if (!this.transportAvailable()) {
@@ -1242,7 +1884,7 @@ struct Index {
                     .backgroundColor(this.palette().surface)
                     .borderRadius(12)
                     .onClick(() => {
-                      this.activeTab = 1;
+                      this.goSettings();
                   })
                 } else {
                   if (this.connectedModel === '' || this.hapPath === '') {
@@ -1253,7 +1895,7 @@ struct Index {
                       .width('100%')
                   }
                   Button(this.strings().renewNow)
-                    .enabled(!this.busy && this.connectedModel !== '' && this.hapPath !== '')
+                    .enabled(!this.busy && this.storageReady && !this.targetStale && this.connectedModel !== '' && this.hapPath !== '')
                     .height(38)
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
@@ -1311,10 +1953,10 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
 
           Row({ space: 8 }) {
-            SymbolGlyph(this.signingReady ?
+            SymbolGlyph(this.signingUsable() ?
               $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
               .fontSize(16)
-              .fontColor([this.signingReady ? this.palette().primary : this.palette().muted])
+              .fontColor([this.signingUsable() ? this.palette().primary : this.palette().muted])
             Text(this.signingStatusText())
               .fontSize(12.5)
               .fontColor(this.palette().muted)
@@ -1325,8 +1967,8 @@ struct Index {
           .padding({ left: 4, right: 4 })
           .alignItems(VerticalAlign.Center)
           .onClick(() => {
-            if (!this.signingReady) {
-              this.activeTab = 1;
+            if (!this.signingUsable()) {
+              this.goSettings();
             }
           })
 
@@ -1352,6 +1994,11 @@ struct Index {
               TextInput({ placeholder: this.strings().addressPlaceholder, text: this.address })
                 .onChange((value: string) => {
                   this.address = value;
+                  // 地址偏离已确认目标即禁用安装类操作并清完成标志。
+                  const edit = onAddressEdited(value, this.connectedEndpoint, this.installed, this.message);
+                  this.targetStale = edit.stale;
+                  this.installed = edit.installed;
+                  this.message = edit.message;
                 })
                 .enabled(!this.busy && this.transportAvailable())
                 .width('100%')
@@ -1488,7 +2135,7 @@ struct Index {
                 .lineHeight(19)
                 .width('100%')
               Button(this.strings().signAndInstall)
-                .enabled(!this.busy && this.transportAvailable() && this.signingReady &&
+                .enabled(!this.busy && this.storageReady && this.transportAvailable() && this.signingUsable() && !this.targetStale &&
                   this.connectedModel !== '' && this.hapPath !== '')
                 .width('100%')
                 .height(46)
@@ -1501,7 +2148,7 @@ struct Index {
                   this.signAndInstall();
                 })
               Button(this.strings().directInstall)
-                .enabled(!this.busy && this.transportAvailable() &&
+                .enabled(!this.busy && this.transportAvailable() && !this.targetStale &&
                   this.connectedModel !== '' && this.hapPath !== '')
                 .width('100%')
                 .height(42)
@@ -1604,19 +2251,33 @@ struct Index {
       .height('100%')
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
-    }
-    .width('100%')
-    .height('100%')
-    .onRefreshing(() => {
-      this.refreshMain();
-    })
+      .onScroll((offset: number) => {
+        this.mainScrollOffset = offset;
+      })
   }
 
   @Builder
   SettingsPage() {
-    Refresh({ refreshing: $$this.refreshingSettings }) {
-      Scroll() {
+    // 同上：设置页无远端刷新语义，移除 Refresh；滚动位置由 settingsScroller 保持。
+    Scroll(this.settingsScroller) {
         Column({ space: 24 }) {
+          if (!this.storageReady) {
+            if (this.legacyConflictPending) {
+              this.LegacyRebindGate()
+            } else {
+              this.StorageGateBanner()
+            }
+          }
+          if (this.legacyConflictMessage !== '') {
+            Text(this.legacyConflictMessage)
+              .fontSize(12.5)
+              .fontColor(this.palette().primary)
+              .lineHeight(18)
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette().primaryContainer)
+              .borderRadius(14)
+          }
           Column() {
             this.SectionTitle({ title: this.strings().appearance })
             Column() {
@@ -1731,7 +2392,7 @@ struct Index {
                 .width('100%')
               Row({ space: 8 }) {
                 Button(this.strings().authModeService)
-                  .enabled(!this.accountBusy)
+                  .enabled(!this.accountBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(40)
                   .fontSize(12.5)
@@ -1745,7 +2406,7 @@ struct Index {
                     this.switchAuthMode(AUTH_MODE_SERVICE_ACCOUNT);
                   })
                 Button(this.strings().authModeOauth)
-                  .enabled(!this.accountBusy)
+                  .enabled(!this.accountBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(40)
                   .fontSize(12.5)
@@ -1783,7 +2444,7 @@ struct Index {
                   .onChange((value: string) => {
                     this.saAppIdInput = value;
                   })
-                  .enabled(!this.accountBusy)
+                  .enabled(!this.accountBusy && this.storageReady)
                   .width('100%')
                   .height(44)
                   .fontSize(14)
@@ -1802,7 +2463,7 @@ struct Index {
                 }
                 Row({ space: 10 }) {
                   Button(this.strings().saveAppId)
-                    .enabled(!this.accountBusy && this.saAppIdInput.trim() !== '')
+                    .enabled(!this.accountBusy && this.saAppIdInput.trim() !== '' && this.storageReady)
                     .layoutWeight(1)
                     .height(42)
                     .fontSize(13)
@@ -1814,7 +2475,7 @@ struct Index {
                       this.saveAgcAppId();
                     })
                   Button(this.strings().saPickJson)
-                    .enabled(!this.accountBusy)
+                    .enabled(!this.accountBusy && this.storageReady)
                     .layoutWeight(1)
                     .height(42)
                     .fontSize(13)
@@ -1843,7 +2504,7 @@ struct Index {
                     })
                   if (this.saConfigured) {
                     Button(this.strings().saClear)
-                      .enabled(!this.accountBusy)
+                      .enabled(!this.accountBusy && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13)
@@ -1852,7 +2513,9 @@ struct Index {
                       .backgroundColor(this.palette().primaryContainer)
                       .borderRadius(12)
                       .onClick(() => {
-                        this.clearServiceAccount();
+                        this.confirmClear(this.strings().saClear, () => {
+                          this.clearServiceAccount();
+                        });
                       })
                   }
                 }
@@ -1860,7 +2523,7 @@ struct Index {
               } else {
                 if (this.loggedIn) {
                   Button(this.strings().signOut)
-                    .enabled(!this.accountBusy)
+                    .enabled(!this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(42)
                     .fontSize(14)
@@ -1869,7 +2532,9 @@ struct Index {
                     .backgroundColor(this.palette().primaryContainer)
                     .borderRadius(12)
                     .onClick(() => {
-                      this.logoutHuawei();
+                      this.confirmClear(this.strings().signOut, () => {
+                        this.logoutHuawei();
+                      });
                     })
                 } else {
                   Text(this.strings().oauthClientIdLabel)
@@ -1880,7 +2545,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.clientIdInput = value;
                     })
-                    .enabled(!this.accountBusy)
+                    .enabled(!this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -1897,7 +2562,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.redirectInput = value;
                     })
-                    .enabled(!this.accountBusy)
+                    .enabled(!this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -1906,6 +2571,43 @@ struct Index {
                     .backgroundColor(this.palette().surface2)
                     .borderRadius(12)
                     .padding({ left: 14, right: 14 })
+                  // P1-1：OAuth 模式同样提供 App ID 独立保存入口，缺 appId 时引导先保存。
+                  Text(this.strings().saAppIdLabel)
+                    .fontSize(12)
+                    .fontColor(this.palette().muted)
+                    .width('100%')
+                  TextInput({ placeholder: this.strings().saAppIdPlaceholder, text: this.saAppIdInput })
+                    .onChange((value: string) => {
+                      this.saAppIdInput = value;
+                    })
+                    .enabled(!this.accountBusy && this.storageReady)
+                    .width('100%')
+                    .height(44)
+                    .fontSize(14)
+                    .fontColor(this.palette().fg)
+                    .placeholderColor(this.palette().placeholder)
+                    .backgroundColor(this.palette().surface2)
+                    .borderRadius(12)
+                    .padding({ left: 14, right: 14 })
+                  if (appIdGuideNeeded(this.saAppIdInput)) {
+                    Text(this.strings().oauthAppIdHint)
+                      .fontSize(12)
+                      .fontColor(this.palette().warn)
+                      .lineHeight(18)
+                      .width('100%')
+                  }
+                  Button(this.strings().saveAppId)
+                    .enabled(!this.accountBusy && this.saAppIdInput.trim() !== '' && this.storageReady)
+                    .width('100%')
+                    .height(42)
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().primary)
+                    .backgroundColor(this.palette().primaryContainer)
+                    .borderRadius(12)
+                    .onClick(() => {
+                      this.saveAgcAppId();
+                    })
                   Text(this.strings().oauthClientSecretLabel)
                     .fontSize(12)
                     .fontColor(this.palette().muted)
@@ -1915,7 +2617,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.oauthSecretInput = value;
                     })
-                    .enabled(!this.accountBusy)
+                    .enabled(!this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -1926,7 +2628,7 @@ struct Index {
                     .padding({ left: 14, right: 14 })
                   if (this.oauthHasSecret) {
                     Button(this.strings().oauthClearSecret)
-                      .enabled(!this.accountBusy)
+                      .enabled(!this.accountBusy && this.storageReady)
                       .width('100%')
                       .height(38)
                       .fontSize(12.5)
@@ -1940,7 +2642,7 @@ struct Index {
                   }
                   Row({ space: 10 }) {
                     Button(this.strings().saveConfig)
-                      .enabled(!this.accountBusy)
+                      .enabled(!this.accountBusy && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13.5)
@@ -1952,7 +2654,7 @@ struct Index {
                         this.saveAccountConfig(false);
                       })
                     Button(this.strings().signInHuawei)
-                      .enabled(!this.accountBusy && !this.waitingLogin)
+                      .enabled(!this.accountBusy && !this.waitingLogin && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13.5)
@@ -1999,7 +2701,7 @@ struct Index {
                       .onChange((value: string) => {
                         this.manualCode = value;
                       })
-                      .enabled(!this.accountBusy)
+                      .enabled(!this.accountBusy && this.storageReady)
                       .width('100%')
                       .height(44)
                       .fontSize(14)
@@ -2009,7 +2711,7 @@ struct Index {
                       .borderRadius(12)
                       .padding({ left: 14, right: 14 })
                     Button(this.strings().confirmLogin)
-                      .enabled(!this.accountBusy && this.manualCode.trim() !== '')
+                      .enabled(!this.accountBusy && this.manualCode.trim() !== '' && this.storageReady)
                       .width('100%')
                       .height(42)
                       .fontSize(14)
@@ -2105,9 +2807,45 @@ struct Index {
                   .lineHeight(18)
                   .width('100%')
               }
+              if (this.signingReady) {
+                Text(this.signingSource === 'imported' ? this.strings().signingSourceImportedLabel :
+                  this.strings().signingSourceOnlineLabel)
+                  .fontSize(12.5)
+                  .fontColor(this.palette().primary)
+                  .lineHeight(18)
+                  .width('100%')
+              }
+              if (this.signingSource !== 'imported' && this.importedReady) {
+                Button(this.strings().useImportedKeepOnline)
+                  .enabled(!this.importBusy && !this.busy && this.storageReady)
+                  .width('100%')
+                  .height(40)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette().primary)
+                  .backgroundColor(this.palette().primaryContainer)
+                  .borderRadius(12)
+                  .onClick(() => {
+                    this.switchSigningSource(false);
+                  })
+              }
+              if (this.signingSource === 'imported') {
+                Button(this.strings().useOnlineKeepImported)
+                  .enabled(!this.importBusy && !this.busy && this.storageReady)
+                  .width('100%')
+                  .height(40)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette().primary)
+                  .backgroundColor(this.palette().primaryContainer)
+                  .borderRadius(12)
+                  .onClick(() => {
+                    this.switchSigningSource(true);
+                  })
+              }
               Row({ space: 10 }) {
                 Button(this.strings().importSigningPickP12)
-                  .enabled(!this.importBusy)
+                  .enabled(!this.importBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(42)
                   .fontSize(13)
@@ -2119,7 +2857,7 @@ struct Index {
                     this.pickImportP12();
                   })
                 Button(this.strings().importSigningPickP7b)
-                  .enabled(!this.importBusy)
+                  .enabled(!this.importBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(42)
                   .fontSize(13)
@@ -2157,7 +2895,7 @@ struct Index {
                 .onChange((value: string) => {
                   this.p12Password = value;
                 })
-                .enabled(!this.importBusy)
+                .enabled(!this.importBusy && this.storageReady)
                 .width('100%')
                 .height(44)
                 .fontSize(14)
@@ -2181,7 +2919,7 @@ struct Index {
                 })
               if (this.importedReady) {
                 Button(this.strings().importSigningClear)
-                  .enabled(!this.importBusy)
+                  .enabled(!this.importBusy && this.storageReady)
                   .width('100%')
                   .height(40)
                   .fontSize(13)
@@ -2190,7 +2928,9 @@ struct Index {
                   .backgroundColor(this.palette().primaryContainer)
                   .borderRadius(12)
                   .onClick(() => {
-                    this.clearImportedSigning();
+                    this.confirmClear(this.strings().importSigningClear, () => {
+                      this.clearImportedSigning();
+                    });
                   })
               }
               if (this.importBusy) {
@@ -2311,22 +3051,16 @@ struct Index {
       .height('100%')
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
-    }
-    .width('100%')
-    .height('100%')
-    .onRefreshing(() => {
-      this.refreshSettings();
-    })
+      .onScroll((offset: number) => {
+        this.settingsScrollOffset = offset;
+      })
   }
 
   @Builder
   Body() {
     Column() {
-      if (this.activeTab === 0) {
-        this.MainPage()
-      } else {
-        this.SettingsPage()
-      }
+      // 首页始终是 Navigation 的根内容；设置只由 NavDestination 渲染，避免同一路由双渲染。
+      this.MainPage()
     }
     .width('100%')
     .height('100%')
@@ -2365,19 +3099,42 @@ struct Index {
     .animation({ duration: SPLASH_FADE_MS, curve: Curve.EaseOut })
     .hitTestBehavior(HitTestMode.Block)
     .onClick(() => {})
-    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    // 安全区统一消费：仅根 Stack 消费 SYSTEM 上下边，Splash 不再重复消费，避免双倍内边距。
+  }
+
+  @Builder
+  ToastLayer() {
+    Column() {
+      if (this.toastMessage !== '') {
+        Text(this.toastMessage)
+          .fontSize(13)
+          .fontColor(this.palette().onPrimary)
+          .backgroundColor(this.palette().primary)
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .borderRadius(12)
+          .constraintSize({ maxWidth: '80%' })
+          .textAlign(TextAlign.Center)
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Center)
+    .padding({ top: '33%' })
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 
   build() {
     Stack() {
       if (this.splashLeaving || !this.splashVisible) {
-        Navigation() {
+        // 统一导航：NavPathStack 承载 main/settings，原生返回由 Navigation 消费；
+        // 标题栏沉浸材质：支持时用 controlMaterial()，否则回退实色 surface2；
+        // 安全区：Navigation 忽略上下 SYSTEM 边，内容经 headerHeight()/bottomInset() 单次消费。
+        Navigation(this.navPathStack) {
           this.Body()
         }
         .title({ builder: this.Header, height: this.headerHeight() }, {
           barStyle: BarStyle.STACK,
-          backgroundColor: Color.Transparent,
-          systemMaterial: uiMaterial.Material.empty,
+          backgroundColor: immersiveSupported() ? Color.Transparent : this.palette().surface2,
+          systemMaterial: titleMaterial(),
           scrollEffectOptions: {
             scrollEffectType: ScrollEffectType.GRADUAL_BLUR,
             blurEffectiveStartOffset: LengthMetrics.vp(0),
@@ -2392,11 +3149,15 @@ struct Index {
         .height('100%')
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
         .backgroundColor(this.palette().bg)
+        .navDestination(this.PageMap)
       }
 
       if (this.splashVisible) {
         this.SplashOverlay()
       }
+
+      // 轻提示统一封装：居屏上三分之一，1.8s 自动消失。
+      this.ToastLayer()
     }
     .width('100%')
     .height('100%')

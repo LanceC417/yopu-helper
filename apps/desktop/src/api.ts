@@ -38,6 +38,23 @@ export interface RenewalStatus {
   daysLeft: number | null;
   needsRenewal: boolean;
   source: "oauth" | "imported";
+  /** 实名状态：true 已实名 / false 未实名 / null 未知（无可靠实名来源时必须为 null，UI 标“未知”）。
+   * 四端统一：续期判断以 Profile 有效期为准，不依赖实名推断；后端缺失时前端按未知处理。 */
+  verified?: boolean | null;
+}
+
+/** 本机可恢复的已保存离线版本；legacy 表示旧版 signing/imported.* 材料。 */
+export interface SavedImportedVersion {
+  version: string | null;
+  alias: string | null;
+  profileExpiresAt: number | null;
+  legacy: boolean;
+}
+
+/** 切回离线成功后后端实际使用的材料与续期状态。 */
+export interface ImportedSourceView {
+  material: SigningMaterial;
+  renewal: RenewalStatus;
 }
 
 export interface HdcConfigView {
@@ -172,8 +189,28 @@ export const api = {
   hasSession: () => invoke<boolean>("has_session"),
 
   /** 注册设备 + 申请调试证书 + 申请 Profile */
-  prepareSigning: (device: DeviceInfo) =>
-    invoke<SigningMaterial>("prepare_signing", { device }),
+  /// forceRefresh=true 仅在用户明确续期时使用：跳过缓存，重新申请 Profile，
+  /// 但仍可复用同账号/应用的证书与密钥；失败不会删除旧材料。
+  prepareSigning: (device: DeviceInfo, forceRefresh = false) =>
+    invoke<SigningMaterial>("prepare_signing", { device, forceRefresh }),
+
+  /** 保存 AGC 应用 ID（在线签名的独立入口配置，不产生远程调用） */
+  saveAgcAppId: (appId: string) =>
+    invoke<ServiceAccountView>("save_agc_app_id", { appId }),
+
+  /** 切回在线申请入口：只切换来源，不删除已导入材料 */
+  switchToOnlineSource: () => invoke<RenewalStatus>("switch_to_online_source"),
+
+  /** 读取本机已保存且可恢复的离线版本；不返回口令或私钥。 */
+  getSavedImportedVersion: () => invoke<SavedImportedVersion | null>("get_saved_imported_version"),
+
+  /** 切回本机已保存的离线版本：version 来自上一步，legacy 传 null。
+   * 后端核验口令、私钥、证书、Profile 与有效期后原子切换来源；失败保留在线状态。 */
+  switchToImportedSource: (version: string | null) =>
+    invoke<ImportedSourceView>("switch_to_imported_source", { version }),
+
+  /** 明确清除导入的签名材料（含钥匙串口令，不可恢复，调用前必须让用户确认） */
+  clearImportedSigning: () => invoke<RenewalStatus>("clear_imported_signing"),
 
   /** 解析 .hap 包信息 */
   parseHap: (path: string) => invoke<HapInfo>("parse_hap", { path }),

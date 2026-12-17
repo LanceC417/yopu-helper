@@ -12,6 +12,7 @@ import {
   type OAuthLoginEvent,
   type ProgressEvent,
   type RenewalStatus,
+  type SavedImportedVersion,
   type ServiceAccountView,
   type SigningMaterial,
 } from "./api";
@@ -84,6 +85,7 @@ const serviceAccountMessage = ref("");
 const hap = ref<HapInfo | null>(null);
 const progress = ref<ProgressEvent | null>(null);
 const installMessage = ref("");
+const deviceNotice = ref("");
 const renewal = ref<RenewalStatus | null>(null);
 
 const hdcConfig = ref<HdcConfigView | null>(null);
@@ -96,6 +98,8 @@ const importProfilePath = ref("");
 const importKeyAlias = ref("");
 const importKeyPassword = ref("");
 const importMessage = ref("");
+// 后端只读发现的已保存离线版本；恢复时仍由后端重新核验，前端不复用缓存判定可用。
+const savedImported = ref<SavedImportedVersion | null>(null);
 
 const signingSource = computed<"oauth" | "imported">(
   () => signing.value?.source ?? renewal.value?.source ?? "oauth",
@@ -214,7 +218,21 @@ const profileExpiryText = computed(() => {
   return date.toLocaleDateString(dateLocale.value);
 });
 
+const savedImportedDetail = computed(() => {
+  const candidate = savedImported.value;
+  if (!candidate) return "";
+  const alias = candidate.alias?.trim() || t("savedImport.unknownAlias");
+  const expiresAt = candidate.profileExpiresAt ?? 0;
+  const date =
+    expiresAt > 0 ? new Date(expiresAt * 1000).toLocaleDateString(dateLocale.value) : "";
+  return date
+    ? t("savedImport.detail", { alias, date })
+    : t("savedImport.detailNoExpiry", { alias });
+});
+
 async function run<T>(fn: () => Promise<T>): Promise<T | null> {
+  // 防重复点击：上一次操作未完成时直接忽略，避免并发签名/安装。
+  if (busy.value) return null;
   busy.value = true;
   error.value = "";
   try {
@@ -225,6 +243,36 @@ async function run<T>(fn: () => Promise<T>): Promise<T | null> {
   } finally {
     busy.value = false;
   }
+}
+
+async function refreshSavedImported() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    savedImported.value = await api.getSavedImportedVersion();
+  } catch (e) {
+    // 读取候选失败不清空已有候选或当前签名状态；真正恢复时仍由后端裁决。
+    error.value = typeof e === "string" ? e : String(e);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function restoreSavedImported() {
+  const candidate = savedImported.value;
+  if (!candidate || busy.value) return;
+  importMessage.value = "";
+  // 版本句柄由后端发现结果提供；legacy 材料没有版本目录，明确传 null。
+  const restored = await run(() => api.switchToImportedSource(candidate.version));
+  if (restored) {
+    // 只采用后端实际核验并激活的材料/续期状态，不在前端预判或拼接路径。
+    signing.value = restored.material;
+    renewal.value = restored.renewal;
+    installMessage.value = "";
+    progress.value = null;
+    importMessage.value = t("savedImport.restored");
+  }
+  // 失败时 run 已展示后端错误，当前在线 signing/renewal 与候选保持原样。
 }
 
 function openSettings(section?: "oauth" | "import") {
@@ -311,10 +359,23 @@ async function importSigningMaterials() {
     importKeyPassword.value = "";
     importMessage.value = t("settings.signingImport.done");
     renewal.value = (await run(() => api.checkRenewal())) ?? renewal.value;
+    await refreshSavedImported();
   }
 }
 
+/// 向导步骤准入：缺设备不让进第 2 步及以后；缺签名材料不让进第 3 步及以后；
+/// 缺 HAP 不让进第 4 步。侧边栏与下一步按钮共用，保证前后端一致。
+function canGoStep(target: number): boolean {
+  if (target <= 1) return true;
+  if (!device.value) return false;
+  if (target === 2) return true;
+  const hasMaterial = signing.value !== null || signingSource.value === "imported";
+  if (target === 3) return hasMaterial;
+  return hasMaterial && hap.value !== null;
+}
+
 function selectStep(target: number) {
+  if (target !== step.value && !canGoStep(target)) return;
   error.value = "";
   step.value = target;
   view.value = "main";
@@ -324,17 +385,55 @@ function selectStep(target: number) {
   });
 }
 
+/// 选择设备：切换到另一台设备时清掉旧签名状态（签名材料按设备申请，
+/// 不得沿用到新设备），避免误装。
+function selectDevice(d: DeviceInfo) {
+  awaitingDeviceChoice = false;
+  deviceNotice.value = "";
+  if (device.value && device.value.target !== d.target) {
+    signing.value = null;
+    installMessage.value = "";
+    progress.value = null;
+  }
+  device.value = d;
+}
+
 let discovering = false;
+// 已确认的设备消失后，不能把轮询发现的另一台设备静默当成新目标。
+// 必须由用户重新点击选择或经无线连接成功明确指定；等待期间始终无安装目标。
+let awaitingDeviceChoice = false;
+function invalidateDeviceTarget() {
+  device.value = null;
+  signing.value = null;
+  installMessage.value = "";
+  progress.value = null;
+}
 function applyDevices(list: DeviceInfo[]) {
   devices.value = list;
-  if (!list.length) {
+  if (awaitingDeviceChoice) {
     device.value = null;
     return;
   }
   const current = device.value;
-  device.value = current
-    ? (list.find((item) => item.target === current.target) ?? list[0])
-    : list[0];
+  if (!list.length) {
+    if (current !== null) {
+      awaitingDeviceChoice = true;
+      deviceNotice.value = t("step1.targetDisconnected");
+      invalidateDeviceTarget();
+    }
+    return;
+  }
+  const matched = current
+    ? list.find((item) => item.target === current.target)
+    : undefined;
+  if (current && !matched) {
+    // 当前设备已断开：立即撤销安装资格，但不静默换成列表中的另一台设备。
+    awaitingDeviceChoice = true;
+    deviceNotice.value = t("step1.targetDisconnected");
+    invalidateDeviceTarget();
+  } else {
+    device.value = matched ?? list[0];
+  }
 }
 
 async function refreshDevices(options: { silent?: boolean } = {}) {
@@ -359,7 +458,7 @@ async function refreshDevices(options: { silent?: boolean } = {}) {
 let devicePollTimer: number | undefined;
 function pollDevices() {
   if (document.hidden || busy.value || discovering) return;
-  if (view.value !== "main" || step.value !== 1) return;
+  if (view.value !== "main") return;
   void refreshDevices({ silent: true });
 }
 
@@ -370,7 +469,7 @@ function onWindowFocus() {
 async function connectWireless() {
   const found = await run(() => api.connectWireless(wirelessAddress.value.trim()));
   if (found) {
-    device.value = found;
+    selectDevice(found);
     await refreshDevices();
   }
 }
@@ -530,12 +629,54 @@ async function submitOauthCode() {
   }
 }
 
-async function prepareSigning() {
-  if (!device.value) return;
-  const material = await run(() => api.prepareSigning(device.value!));
+async function prepareSigning(forceRefresh = false) {
+  if (!device.value || busy.value) return;
+  const material = await run(() => api.prepareSigning(device.value!, forceRefresh));
   if (material) {
     signing.value = material;
     renewal.value = (await run(() => api.checkRenewal())) ?? renewal.value;
+  }
+}
+
+const appIdSaved = ref(false);
+let appIdTimer: number | undefined;
+async function saveAppId() {
+  appIdSaved.value = false;
+  const view = await run(() => api.saveAgcAppId(serviceAccountAppId.value.trim()));
+  if (view) {
+    applyServiceAccount(view);
+    loggedIn.value = (await run(() => api.hasSession())) ?? loggedIn.value;
+    appIdSaved.value = true;
+    if (appIdTimer) window.clearTimeout(appIdTimer);
+    appIdTimer = window.setTimeout(() => {
+      appIdSaved.value = false;
+    }, 1800);
+  }
+}
+
+/// 切回在线申请：只切换来源，保留已导入的材料文件与钥匙串口令，
+/// 回到 OAuth / Service Account 流程。删除材料走 clearImported（需二次确认）。
+async function backToOnline() {
+  const status = await run(() => api.switchToOnlineSource());
+  if (status) {
+    signing.value = null;
+    renewal.value = status;
+    installMessage.value = "";
+    progress.value = null;
+    await refreshSavedImported();
+  }
+}
+
+/// 明确清除已导入的签名材料：删除文件与钥匙串口令，不可恢复，调用前二次确认。
+async function clearImported() {
+  if (!window.confirm(t("step2.clearImportedConfirm"))) return;
+  const status = await run(() => api.clearImportedSigning());
+  if (status) {
+    signing.value = null;
+    renewal.value = status;
+    installMessage.value = "";
+    progress.value = null;
+    await refreshSavedImported();
   }
 }
 
@@ -588,6 +729,10 @@ onMounted(async () => {
     await loadHdcConfig();
     loggedIn.value = (await run(() => api.hasSession())) ?? false;
     renewal.value = await run(() => api.checkRenewal());
+    // 无可靠实名来源则标未知：后端未返回 verified 时按未知处理，不回退为未实名。
+    if (renewal.value && renewal.value.verified === undefined) {
+      renewal.value.verified = null;
+    }
     if (renewal.value?.source === "imported" && !signing.value) {
       signing.value = {
         certPath: "",
@@ -597,6 +742,7 @@ onMounted(async () => {
         source: "imported",
       };
     }
+    await refreshSavedImported();
     await refreshDevices({ silent: true });
   } finally {
     // 启动页至少停留 1 秒，且不可跳过；首屏数据加载完成后再淡出。
@@ -650,6 +796,7 @@ onUnmounted(() => {
                 :class="{
                   active: view === 'main' && step === i + 1,
                   done: view === 'main' && step > i + 1,
+                  locked: !canGoStep(i + 1),
                 }"
                 @click="selectStep(i + 1)"
                 @keyup.enter="selectStep(i + 1)"
@@ -660,8 +807,23 @@ onUnmounted(() => {
             </ol>
           </nav>
 
-          <div v-if="renewal?.needsRenewal" class="alert warn side-alert">
-            {{ t("renewal.warning", { days: renewal.daysLeft ?? 0 }) }}
+          <div v-if="renewal?.needsRenewal" class="alert warn side-alert renewal-alert">
+            <span>
+              {{
+                renewal.daysLeft == null
+                  ? t("renewal.warningUnknown")
+                  : t("renewal.warning", { days: renewal.daysLeft ?? 0 })
+              }}
+            </span>
+            <button
+              v-if="renewal.source !== 'imported'"
+              type="button"
+              class="small-action"
+              :disabled="busy || !loggedIn || !device || !serviceAccountAppId.trim()"
+              @click="prepareSigning(true)"
+            >
+              {{ t("renewal.renewNow") }}
+            </button>
           </div>
 
           <button
@@ -712,12 +874,13 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <p v-if="deviceNotice" class="alert warn device-notice" role="status">{{ deviceNotice }}</p>
               <ul v-if="devices.length" class="device-list">
                 <li
                   v-for="d in devices"
                   :key="d.target"
                   :class="{ selected: device?.target === d.target }"
-                  @click="device = d"
+                  @click="selectDevice(d)"
                 >
                   <div class="device-main">
                     <strong>{{ d.model }}</strong>
@@ -866,6 +1029,34 @@ onUnmounted(() => {
                 </div>
               </section>
 
+              <section
+                v-if="signingSource !== 'imported' && savedImported"
+                class="compact-card"
+                data-testid="step2-saved-import"
+              >
+                <div class="compact-head">
+                  <div>
+                    <strong>
+                      {{ t("savedImport.title") }}
+                      <span v-if="savedImported.legacy" class="status-pill">
+                        {{ t("savedImport.legacy") }}
+                      </span>
+                    </strong>
+                    <p>{{ savedImportedDetail }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    class="secondary small-action"
+                    :disabled="busy"
+                    data-testid="step2-restore-imported"
+                    @click="restoreSavedImported"
+                  >
+                    {{ t("savedImport.restore") }}
+                  </button>
+                </div>
+                <p class="small muted">{{ t("savedImport.note") }}</p>
+              </section>
+
               <section v-if="signingSource === 'imported'" class="compact-card">
                 <div class="compact-head">
                   <div>
@@ -887,6 +1078,24 @@ onUnmounted(() => {
                   </button>
                 </div>
                 <p class="small muted">{{ t("step2.importedNote") }}</p>
+                <div class="module-actions">
+                  <button
+                    type="button"
+                    class="ghost"
+                    :disabled="busy"
+                    @click="backToOnline"
+                  >
+                    {{ t("step2.backToOnline") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost danger"
+                    :disabled="busy"
+                    @click="clearImported"
+                  >
+                    {{ t("step2.clearImported") }}
+                  </button>
+                </div>
               </section>
 
               <section
@@ -1011,12 +1220,40 @@ onUnmounted(() => {
               </section>
 
               <section v-if="signingSource !== 'imported'" class="compact-card">
+                <div class="form-field">
+                  <label for="step2-app-id">{{ t("step2.appId") }}</label>
+                  <div class="row">
+                    <input
+                      id="step2-app-id"
+                      v-model="serviceAccountAppId"
+                      :placeholder="t('step2.appIdPlaceholder')"
+                    />
+                    <button
+                      type="button"
+                      class="secondary"
+                      :disabled="busy || !serviceAccountAppId.trim()"
+                      @click="saveAppId"
+                    >
+                      {{ appIdSaved ? t("step2.appIdSaved") : t("step2.appIdSave") }}
+                    </button>
+                  </div>
+                  <p class="small muted">{{ t("step2.appIdHint") }}</p>
+                  <p
+                    v-if="loggedIn && device && !serviceAccountAppId.trim()"
+                    class="alert warn"
+                  >
+                    {{ t("step2.appIdMissing") }}
+                  </p>
+                </div>
                 <div class="sub-row">
                   <div>
                     <strong>{{ t("step2.prepareTitle") }}</strong>
                     <p>{{ t("step2.prepareHint") }}</p>
                   </div>
-                  <button :disabled="busy || !loggedIn || !device" @click="prepareSigning">
+                  <button
+                    :disabled="busy || !loggedIn || !device || !serviceAccountAppId.trim()"
+                    @click="prepareSigning(false)"
+                  >
                     {{ t("step2.prepare") }}
                   </button>
                 </div>
@@ -1480,6 +1717,33 @@ onUnmounted(() => {
                             : t("settings.signingImport.statusOauth")
                         }}
                       </p>
+                      <div
+                        v-if="signingSource !== 'imported' && savedImported"
+                        class="saved-import"
+                        data-testid="settings-saved-import"
+                      >
+                        <div class="compact-head">
+                          <div>
+                            <strong>
+                              {{ t("savedImport.title") }}
+                              <span v-if="savedImported.legacy" class="status-pill">
+                                {{ t("savedImport.legacy") }}
+                              </span>
+                            </strong>
+                            <p>{{ savedImportedDetail }}</p>
+                          </div>
+                          <button
+                            type="button"
+                            class="secondary small-action"
+                            :disabled="busy"
+                            data-testid="settings-restore-imported"
+                            @click="restoreSavedImported"
+                          >
+                            {{ t("savedImport.restore") }}
+                          </button>
+                        </div>
+                        <p class="small muted">{{ t("savedImport.note") }}</p>
+                      </div>
                       <div class="form-field">
                         <label for="import-p12">{{ t("settings.signingImport.keystore") }}</label>
                         <div class="input-with-btn">
@@ -1589,7 +1853,7 @@ onUnmounted(() => {
                       <button
                         type="button"
                         class="about-link"
-                        @click="openProjectLink('https://github.com/LanceC417/youpu-helper')"
+                        @click="openProjectLink('https://github.com/LanceC417/yopu-helper')"
                       >
                         <strong>{{ t("settings.about.github") }}</strong>
                         <small>{{ t("settings.about.githubHint") }}</small>
@@ -1838,6 +2102,14 @@ h2 {
   background: var(--green-soft);
   color: var(--green);
   border-color: color-mix(in srgb, var(--green) 45%, transparent);
+}
+.steps li.locked {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.steps li.locked:hover {
+  background: none;
+  color: var(--muted);
 }
 .step-num {
   display: grid;
@@ -2836,6 +3108,14 @@ footer {
   color: var(--green);
   border-color: color-mix(in srgb, var(--green) 45%, transparent);
 }
+.steps li.locked {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.steps li.locked:hover {
+  background: none;
+  color: var(--muted);
+}
 .step-num {
   width: 26px;
   height: 26px;
@@ -3166,6 +3446,21 @@ footer {
   gap: 9px;
   width: 100%;
   max-width: 520px;
+}
+.saved-import {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--panel-inset);
+}
+.saved-import .compact-head p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.58;
 }
 .form-field {
   display: flex;

@@ -43,6 +43,8 @@ data class TokenData(
     val accessToken: String,
     val refreshToken: String,
     val expiresAt: Long,
+    /** 加密保存在 token 记录内，仅作为 OAuth 登录会话的本地版本标识。 */
+    val sessionId: String = "",
 )
 
 data class PollOutcome(
@@ -140,6 +142,8 @@ class AuthService(
     private var authMode: String = AUTH_MODE_OAUTH
     private var saKeyId: String = ""
     private var saSubAccount: String = ""
+    /** Service Account JSON 明文内存缓存：优先读内存，避免每次请求都走 Keystore 解密。 */
+    private var saJson: String? = null
     private var appId: String = ""
     private val metaCache = mutableMapOf<String, String>()
 
@@ -152,6 +156,8 @@ class AuthService(
         authMode = if (savedMode == AUTH_MODE_SERVICE_ACCOUNT) AUTH_MODE_SERVICE_ACCOUNT else AUTH_MODE_OAUTH
         saKeyId = prefs.getString(KEY_SA_KEY_ID, "")?.trim().orEmpty()
         saSubAccount = prefs.getString(KEY_SA_SUB_ACCOUNT, "")?.trim().orEmpty()
+        // 内存优先：启动时预解密一次常驻内存，后续请求不再反复走 Keystore。
+        saJson = openSealed(KEY_SA_CIPHER)
         appId = prefs.getString(KEY_APP_ID, "")?.trim().orEmpty()
         metaCache.clear()
         token = loadStoredToken()
@@ -170,6 +176,16 @@ class AuthService(
     fun getServiceAccountKeyId(): String = saKeyId
 
     fun getServiceAccountSubAccount(): String = saSubAccount
+
+    /**
+     * 当前 OAuth 登录会话标识的不可逆指纹（hex）。同一会话的 access/refresh token
+     * 正常续期不改变主体；重新登录（即使同一 clientId、同一账号）创建新会话，
+     * 保守地不复用旧缓存。未登录时返回空字符串。
+     */
+    fun authTokenFingerprint(): String {
+        val current = token ?: return ""
+        return OAuthSessionPolicy.fingerprint(current.sessionId)
+    }
 
     fun isServiceAccountConfigured(): Boolean =
         !prefs.getString(KEY_SA_CIPHER, null).isNullOrEmpty() && saKeyId.isNotEmpty()
@@ -242,8 +258,12 @@ class AuthService(
         }
         transport.serviceAccountJwt(cleanJson)
         val sealed = seal(cleanJson, KEY_SA_CIPHER)
+        // Keystore 保存核对：立即读回解密比对，不一致则拒绝提交，避免存坏后患。
+        val roundTrip = openSealed(KEY_SA_CIPHER, sealed)
+        if (roundTrip != cleanJson) throw IllegalStateException("Service Account 凭据保存校验失败，请重新导入。")
         saKeyId = keyId
         saSubAccount = subAccount
+        saJson = cleanJson
         appId = app
         authMode = AUTH_MODE_SERVICE_ACCOUNT
         prefs.edit()
@@ -255,9 +275,19 @@ class AuthService(
             .apply()
     }
 
+    /** 内存优先读取 SA JSON：内存命中直接用，未命中再走 Keystore 解密并回填内存。 */
+    fun serviceAccountJson(): String {
+        saJson?.takeIf { it.isNotEmpty() }?.let { return it }
+        val decrypted = openSealed(KEY_SA_CIPHER)
+            ?: throw IllegalStateException("Service Account 凭据无法读取，请重新导入。")
+        saJson = decrypted
+        return decrypted
+    }
+
     fun clearServiceAccount() {
         saKeyId = ""
         saSubAccount = ""
+        saJson = null
         val editor = prefs.edit().remove(KEY_SA_CIPHER).remove(KEY_SA_KEY_ID).remove(KEY_SA_SUB_ACCOUNT)
         if (authMode == AUTH_MODE_SERVICE_ACCOUNT) {
             authMode = AUTH_MODE_OAUTH
@@ -276,6 +306,20 @@ class AuthService(
     fun setMeta(key: String, value: String) {
         metaCache[key] = value
         prefs.edit().putString(key, value).apply()
+    }
+
+    /**
+     * 将一组展示/兼容元数据写入同一次 SharedPreferences 提交，避免逐字段 apply 产生撕裂读。
+     * 版本目录和 current 指针仍是材料的权威来源；启动时可由版本元数据重新校准这些键。
+     */
+    fun setMetaBatch(values: Map<String, String>) {
+        if (values.isEmpty()) return
+        val editor = prefs.edit()
+        for ((key, value) in values) {
+            metaCache[key] = value
+            editor.putString(key, value)
+        }
+        editor.apply()
     }
 
     private fun generateState(): String {
@@ -385,6 +429,7 @@ class AuthService(
             accessToken = access,
             refreshToken = parsed.optString("refresh_token", ""),
             expiresAt = nowUnix() + expiresIn,
+            sessionId = OAuthSessionPolicy.newSessionId(),
         )
         storeToken(stored)
         token = stored
@@ -436,6 +481,7 @@ class AuthService(
             accessToken = access,
             refreshToken = refreshed,
             expiresAt = nowUnix() + expiresIn,
+            sessionId = OAuthSessionPolicy.sessionAfterRefresh(current.sessionId),
         )
         storeToken(updated)
         token = updated
@@ -507,6 +553,7 @@ class AuthService(
             .put("accessToken", data.accessToken)
             .put("refreshToken", data.refreshToken)
             .put("expiresAt", data.expiresAt)
+            .put("sessionId", data.sessionId)
             .toString()
         val raw = seal(payload, TOKEN_KEY)
         prefs.edit().putString(TOKEN_KEY, raw).apply()
@@ -520,11 +567,17 @@ class AuthService(
             val refresh = parsed.optString("refreshToken", "")
             val expiresAt = parsed.optLong("expiresAt", 0L)
             if (access.isEmpty() && refresh.isEmpty()) return null
-            TokenData(
+            val savedSession = parsed.optString("sessionId", "").trim()
+            val data = TokenData(
                 accessToken = access,
                 refreshToken = refresh,
                 expiresAt = expiresAt,
+                sessionId = OAuthSessionPolicy.sessionAfterRefresh(savedSession),
             )
+            // 旧版 token 记录没有本地会话标识：首次读取时升级保存；写失败时仅本次内存使用，
+            // 后续重启会保守换新标识，不会跨登录错误复用旧材料。
+            if (savedSession.isEmpty()) runCatching { storeToken(data) }
+            data
         }.getOrNull()
     }
 
@@ -564,8 +617,7 @@ class AuthService(
             if (!isServiceAccountConfigured()) {
                 throw IllegalStateException("尚未导入 Service Account 凭据，请在设置中导入。")
             }
-            val json = openSealed(KEY_SA_CIPHER)
-                ?: throw IllegalStateException("Service Account 凭据无法读取，请重新导入。")
+            val json = serviceAccountJson()
             val jwt = transport.serviceAccountJwt(json)
             return mapOf(
                 "Authorization" to "Bearer $jwt",

@@ -2,41 +2,11 @@
 
 Android 16（API 36）及以上的有谱助手宿主端，用 Kotlin + Jetpack Compose 实现。
 
-## 状态
-
-界面、启动页（圆角完整 logo + 应用名/副标题）、设置页（含 GitHub 与捐赠链接）与 HAP 选择/解析已就位，应用图标与界面 logo 与其他端统一为黑底圆角完整图标。
-
-已接入：
-
-- 进程内原生 hdc：复用 `apps/harmony/native/hdc_bridge`（含 MIT 改编的 hdc 传输库），通过 `src/main/cpp` 的 CMake/JNI 桥接编译为 `libyopu_hdc.so` 并随 APK 打包，无需外部 hdc 可执行文件；
-- 华为账号：AGC Service Account（导入私有密钥 JSON + `appId`，本地 PS256 JWT）与 OAuth（Keystore AES-GCM 保存 token / client_secret / Service Account 凭据，`refresh_token` 自动续期）；
-- 官方 Connect API 调试设备注册、证书与 Profile 申请、材料缓存与到期解析；
-- 内置纯 Rust HAP v1/v2/v3 签名核心（含 fs-verity、page-info、原生库段、ZIP 对齐与 `.pages.info`）；
-- 本地签名材料导入（`.p12` + `.p7b`，原生 PKCS#12 解析，离线签名）；
-- 首页 Profile 到期提醒条与设置页续期引导。
-
-API 与 HarmonyOS 端对齐。运行时加载、真实账号登录与端到端安装尚待真实 Android 设备验证。
+通过 JNI 调用与鸿蒙端共用的 [Rust 传输库](../../docs/hdc.md)和签名核心。可连接另一台鸿蒙设备，在线申请或导入调试材料后签名安装，也可直接安装已签名的 HAP。详见[使用说明](../../docs/usage.md)和[签名说明](../../docs/signing.md)。
 
 ## 构建
 
-要求 JDK 17、Android SDK Platform 36、Build-Tools 36.0.0、Android NDK 30.0.16248370、SDK CMake 3.31.6，以及 Rust stable 与 `aarch64-linux-android` 目标（`rustup target add aarch64-linux-android`）。CMake 会调用 Cargo 交叉编译原生 hdc 库。
-
-```bash
-npm run android:assemble
-# 或
-apps/android/gradlew -p apps/android assembleDebug
-```
-
-产物：`app/build/outputs/apk/debug/app-debug.apk`
-
-测试与静态检查：
-
-```bash
-apps/android/gradlew -p apps/android testDebugUnitTest
-apps/android/gradlew -p apps/android lintDebug
-```
-
-CI 工作流 `.github/workflows/android.yml` 会完成构建、单元测试、lint 并上传 APK。
+在仓库根目录运行 `npm run android:assemble`。NDK、Rust 交叉编译目标、产物和测试命令见[构建指南](../../docs/build.md#android)。
 
 ## 结构
 

@@ -46,6 +46,15 @@ export function panelMaterial(): SystemUiMaterial | undefined {
   return undefined;
 }
 
+/**
+ * 标题栏沉浸材质（Navigation BarStyle.STACK 专用）。
+ * 支持时返回 ULTRA_THIN 交互材质；否则返回 undefined，调用方须回退实色
+ *（如 surface2），禁止使用 uiMaterial.Material.empty 造成透明穿透。
+ */
+export function titleMaterial(): SystemUiMaterial | undefined {
+  return controlMaterial();
+}
+
 export class SelectSurface implements AttributeModifier<SelectAttribute> {
   private fallback: ResourceColor;
 

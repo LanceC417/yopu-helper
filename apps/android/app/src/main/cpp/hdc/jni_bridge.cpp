@@ -35,6 +35,8 @@ extern "C" int yopu_sign_import_p12(const char* p12_path, const char* password,
 extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_material(const char* key_path, const char* cert_path,
+                                          char* error_buffer, size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
@@ -329,6 +331,25 @@ Java_com_yopu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring p
       error.size());
   return CallStringWithResult(env, "解析 Profile 有效期失败", result, output.data(),
                                 output_length, error);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yopu_helper_hdc_NativeHdc_verifyMaterial(JNIEnv* env, jobject,
+                                                  jstring keyPath, jstring certPath) {
+  UtfString key(env, keyPath);
+  UtfString cert(env, certPath);
+  if (key.chars == nullptr || cert.chars == nullptr) {
+    ThrowRuntime(env, "参数无效");
+    return nullptr;
+  }
+  std::array<char, ERROR_CAPACITY> error{};
+  const int result = yopu_sign_verify_material(key.chars, cert.chars, error.data(),
+                                                error.size());
+  if (result != 0) {
+    ThrowRuntime(env, error[0] != '\0' ? error.data() : "校验私钥与证书失败");
+    return nullptr;
+  }
+  return NewJString(env, "");
 }
 
 extern "C" JNIEXPORT jstring JNICALL

@@ -39,11 +39,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,18 +52,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yopu.helper.R
-import com.yopu.helper.hap.HapInfo
 import com.yopu.helper.hap.HapStore
-import com.yopu.helper.hdc.DeviceInfo
 import com.yopu.helper.hdc.HdcClient
 import com.yopu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
 import com.yopu.helper.service.AuthService
 import com.yopu.helper.service.EventLog
 import com.yopu.helper.service.SigningService
+import com.yopu.helper.service.SOURCE_IMPORTED
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.time.LocalTime
 import java.util.Locale
 
@@ -78,27 +72,28 @@ fun HelperScreen(
     hdc: HdcClient,
     auth: AuthService,
     signing: SigningService,
+    vm: HelperViewModel,
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val signingReady = signing.hasCredentials()
     val importedReady = signing.isImportedReady()
+    val importedActive = signing.activeSigningSource() == SOURCE_IMPORTED
     val authMode = auth.getAuthMode()
 
-    var address by rememberSaveable { mutableStateOf("") }
-    var device by remember { mutableStateOf<DeviceInfo?>(null) }
-    var hapFile by remember { mutableStateOf<File?>(null) }
-    var hapInfo by remember { mutableStateOf<HapInfo?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var installed by remember { mutableStateOf(false) }
-    val logs = remember { mutableStateListOf<String>() }
+    var address by vm.addressState
+    var device by vm.deviceState
+    var hapFile by vm.hapFileState
+    var hapInfo by vm.hapInfoState
+    var busy by vm.busyState
+    var error by vm.errorState
+    var message by vm.messageState
+    var installed by vm.installedState
+    val logs = vm.logs
 
     fun log(line: String) {
-        logs.add("${LocalTime.now().withNano(0)}  $line")
-        while (logs.size > 200) logs.removeAt(0)
+        vm.appendLog("${LocalTime.now().withNano(0)}  $line")
     }
 
     fun handleSigningLog(event: String, detail: String) {
@@ -126,7 +121,12 @@ fun HelperScreen(
             busy = true
             error = null
             message = null
+            installed = false
             try {
+                if (!vm.isAddressConfirmed()) {
+                    error = strings.installHintChanged
+                    return@launch
+                }
                 if (forceRenew) {
                     signing.invalidateProfile()
                 }
@@ -178,7 +178,8 @@ fun HelperScreen(
         hapInfo == null -> 2
         else -> 3
     }
-    val stepDone = listOf(device != null, hapInfo != null, installed)
+    val addressConfirmed = vm.isAddressConfirmed()
+    val stepDone = listOf(device != null, hapInfo != null, installed && addressConfirmed)
 
     Scaffold(
         topBar = {
@@ -204,7 +205,7 @@ fun HelperScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenSettings) {
+                    IconButton(onClick = onOpenSettings, enabled = !busy) {
                         Icon(
                             painter = painterResource(R.drawable.ic_settings),
                             contentDescription = strings.settings,
@@ -272,7 +273,7 @@ fun HelperScreen(
                             }
                             Button(
                                 onClick = { startSignAndInstall(true) },
-                                enabled = !busy && device != null && hapFile != null,
+                                enabled = !busy && device != null && hapFile != null && vm.isAddressConfirmed(),
                             ) {
                                 Text(strings.renewNow)
                             }
@@ -292,7 +293,7 @@ fun HelperScreen(
                 Text(
                     if (signingReady) {
                         when {
-                            importedReady -> strings.signingReadyImported
+                            importedActive -> strings.signingReadyImported
                             authMode == AUTH_MODE_SERVICE_ACCOUNT -> strings.signingReadyServiceAccount
                             else -> strings.signingReady
                         }
@@ -319,7 +320,10 @@ fun HelperScreen(
                 )
                 OutlinedTextField(
                     value = address,
-                    onValueChange = { address = it },
+                    onValueChange = { value ->
+                        // 地址偏离已确认目标：旧连接的安装资格与上次成功状态立即失效；已选 HAP 保留。
+                        vm.editAddress(value)
+                    },
                     label = { Text(strings.addressLabel) },
                     placeholder = { Text(strings.addressPlaceholder) },
                     singleLine = true,
@@ -329,19 +333,26 @@ fun HelperScreen(
                 Button(
                     onClick = {
                         scope.launch {
+                            val seq = ++vm.connectSeq
+                            val input = address.trim()
                             busy = true
                             error = null
                             message = null
+                            installed = false
                             try {
-                                log(strings.logConnecting.format(address.trim()))
-                                val found = hdc.connect(address.trim())
-                                device = found
-                                installed = false
+                                log(strings.logConnecting.format(input))
+                                val found = withContext(Dispatchers.IO) { hdc.connect(input) }
+                                // 防乱序：只采纳最新一次连接的结果。
+                                if (seq != vm.connectSeq) return@launch
+                                vm.confirmDevice(input, found)
                                 log(strings.logConnected.format(found.model))
                             } catch (e: Exception) {
+                                if (seq != vm.connectSeq) return@launch
+                                // 重连失败清目标：旧设备与已确认地址一并清空。
+                                vm.clearTarget()
                                 error = e.message ?: strings.connectFailed
                             } finally {
-                                busy = false
+                                if (seq == vm.connectSeq) busy = false
                             }
                         }
                     },
@@ -377,6 +388,8 @@ fun HelperScreen(
             SectionCard(strings.installTitle) {
                 val target = device
                 val file = hapFile
+                // P1-03：输入偏离已确认地址即失能安装。
+                val installArmed = addressConfirmed
                 Text(
                     when {
                         target == null -> strings.installHintConnect
@@ -386,9 +399,16 @@ fun HelperScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (target != null && !installArmed) {
+                    Text(
+                        strings.installHintChanged,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Button(
                     onClick = { startSignAndInstall(false) },
-                    enabled = !busy && hdc.available && signingReady && target != null && file != null,
+                    enabled = !busy && hdc.available && signingReady && target != null && file != null && installArmed,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(strings.signAndInstall)
@@ -400,9 +420,15 @@ fun HelperScreen(
                                 busy = true
                                 error = null
                                 message = null
+                                installed = false
                                 try {
+                                    // 直接安装也必须重新核验当前已确认目标，不能沿用旧按钮闭包。
+                                    if (!vm.isAddressConfirmed()) {
+                                        error = strings.installHintChanged
+                                        return@launch
+                                    }
                                     log(strings.logInstalling.format(file.name))
-                                    val output = hdc.install(target.target, file.absolutePath)
+                                    val output = withContext(Dispatchers.IO) { hdc.install(target.target, file.absolutePath) }
                                     if (output.isNotBlank()) log(output.trim())
                                     installed = true
                                     message = strings.installDone
@@ -415,7 +441,7 @@ fun HelperScreen(
                             }
                         }
                     },
-                    enabled = !busy && hdc.available && target != null && file != null,
+                    enabled = !busy && hdc.available && target != null && file != null && installArmed,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(strings.directInstall)

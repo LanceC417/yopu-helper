@@ -22,7 +22,10 @@ class HapException(message: String) : Exception(message)
 object HapStore {
     private const val MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
-    /** 把 content:// 的选择结果复制到应用文件目录（内置 hdc 只能访问该沙箱），并解析 module.json。 */
+    /** 把 content:// 的选择结果复制到应用文件目录（内置 hdc 只能访问该沙箱），并解析 module.json。
+     * 先写 staging 临时文件并解析校验，成功后再以内部唯一 ID（无空格 ASCII，保留 .hap
+     * 扩展名）原子落到 hap/ 目录；失败不留残留。返回的 File 恒为内部路径，
+     * 后续复制/签名/安装一律使用该内部路径；HapInfo.fileName 保留原始显示名。 */
     fun import(context: Context, uri: Uri): Pair<File, HapInfo> {
         val resolver = context.contentResolver
         val displayName = resolver.query(
@@ -34,17 +37,60 @@ object HapStore {
         )?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         }
-        val safeName = File(displayName ?: "app.hap").name
-        val fileName = if (safeName.lowercase().endsWith(".hap")) safeName else "$safeName.hap"
+        return importCore(
+            hapDir = File(context.filesDir, "hap"),
+            stagingDir = File(context.filesDir, "hap-staging"),
+            displayName = displayName,
+        ) { staging ->
+            resolver.openInputStream(uri)?.use { input ->
+                staging.outputStream().use { output -> input.copyTo(output, 1024 * 1024) }
+            } ?: throw HapException("无法读取选择的文件。")
+        }
+    }
 
-        val dir = File(context.filesDir, "hap").apply { mkdirs() }
-        val target = File(dir, fileName)
-        resolver.openInputStream(uri)?.use { input ->
-            target.outputStream().use { output -> input.copyTo(output, 1024 * 1024) }
-        } ?: throw HapException("无法读取选择的文件。")
+    /**
+     * 与 Android 无关的导入核心，可做 JVM 单元测试。[displayName] 仅用于展示
+     * （[HapInfo.fileName]），不参与内部文件命名；内部文件恒为无空格唯一 ID。
+     */
+    internal fun importCore(
+        hapDir: File,
+        stagingDir: File,
+        displayName: String?,
+        writeStaging: (File) -> Unit,
+    ): Pair<File, HapInfo> {
+        val shown = displayName?.ifEmpty { null } ?: "app.hap"
+        stagingDir.mkdirs()
+        val staging = File(stagingDir, "${System.nanoTime()}.hap")
+        try {
+            writeStaging(staging)
+            if (!staging.isFile || staging.length() <= 0L) throw HapException("HAP 文件为空。")
+            // 先在 staging 上解析，非法文件不进 hap/ 缓存。
+            parse(staging)
 
-        val info = parse(target)
-        return target to info
+            hapDir.mkdirs()
+            val target = nextInternalTarget(hapDir)
+            if (!staging.renameTo(target)) {
+                staging.copyTo(target, overwrite = true)
+                staging.delete()
+            }
+            val parsed = parse(target)
+            return target to parsed.copy(fileName = shown, fileSize = target.length())
+        } catch (e: HapException) {
+            runCatching { if (staging.exists()) staging.delete() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { if (staging.exists()) staging.delete() }
+            throw HapException("HAP 导入失败：${e.message ?: "文件格式不正确"}")
+        }
+    }
+
+    /** 内部无空格唯一 ID：hap-<millis>-<rand>.hap，已存在则重试。 */
+    private fun nextInternalTarget(dir: File): File {
+        var candidate = File(dir, "hap-${System.currentTimeMillis()}-${(0..999999).random()}.hap")
+        while (candidate.exists()) {
+            candidate = File(dir, "hap-${System.currentTimeMillis()}-${(0..999999).random()}.hap")
+        }
+        return candidate
     }
 
     fun parse(file: File): HapInfo {

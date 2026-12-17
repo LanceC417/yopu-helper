@@ -39,7 +39,10 @@ struct Node<'a> {
 
 fn read_node(data: &[u8], offset: usize) -> Result<(Node<'_>, usize), String> {
     if offset + 2 > data.len() {
-        return Err(format!("PKCS#12 DER 数据不完整 (offset {offset}, len {})", data.len()));
+        return Err(format!(
+            "PKCS#12 DER 数据不完整 (offset {offset}, len {})",
+            data.len()
+        ));
     }
     let tag = data[offset];
     let first = data[offset + 1] as usize;
@@ -595,8 +598,8 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                0x0c, 0x60, 0xc8, 0x0f, 0x96, 0x1f, 0x0e, 0x71, 0xf3, 0xa9, 0xb5, 0x24, 0xaf,
-                0x60, 0x12, 0x06, 0x2f, 0xe0, 0x37, 0xa6
+                0x0c, 0x60, 0xc8, 0x0f, 0x96, 0x1f, 0x0e, 0x71, 0xf3, 0xa9, 0xb5, 0x24, 0xaf, 0x60,
+                0x12, 0x06, 0x2f, 0xe0, 0x37, 0xa6
             ]
         );
     }
@@ -608,24 +611,112 @@ mod tests {
         assert_eq!(list[1], vec![0, b'a', 0, b'b', 0, 0]);
     }
 
+    /// 现场合成样本（临时目录，确定性、自包含；不读仓库样本文件）。
+    fn synth() -> crate::test_materials::TestMaterialPaths {
+        let dir = crate::test_materials::unique_dir("p12");
+        crate::test_materials::write_all(&dir).expect("合成测试材料失败")
+    }
+
+    fn pem_der(pem_text: &str, label: &str) -> Vec<u8> {
+        let begin = format!("-----BEGIN {label}-----");
+        let end = format!("-----END {label}-----");
+        let start = pem_text.find(&begin).unwrap() + begin.len();
+        let stop = pem_text.find(&end).unwrap();
+        let clean: String = pem_text[start..stop]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(clean)
+            .unwrap()
+    }
+
     #[test]
-    fn import_p12_roundtrip_when_fixture_available() {
-        let Some(path) = std::env::var_os("YOPU_TEST_P12") else {
-            return;
-        };
-        let password = std::env::var("YOPU_TEST_P12_PASSWORD").unwrap_or_default();
-        let dir = std::env::temp_dir().join("yopu-p12-test");
-        fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("key.pem");
-        let cert = dir.join("cert.pem");
+    fn import_p12_roundtrip_with_generated_material() {
+        // 合成材料：临时目录现场生成（PBES2/AES-256-CBC），不读仓库样本。
+        let mats = synth();
+        let key = mats.dir.join("out-key.pem");
+        let cert = mats.dir.join("out-cert.pem");
         import_p12(
-            path.to_str().unwrap(),
-            &password,
+            mats.p12.to_str().unwrap(),
+            crate::test_materials::TEST_P12_PASSWORD,
             key.to_str().unwrap(),
             cert.to_str().unwrap(),
         )
         .unwrap();
-        assert!(fs::read_to_string(key).unwrap().contains("BEGIN PRIVATE KEY"));
-        assert!(fs::read_to_string(cert).unwrap().contains("BEGIN CERTIFICATE"));
+        let key_pem = fs::read_to_string(&key).unwrap();
+        let cert_pem = fs::read_to_string(&cert).unwrap();
+        assert!(key_pem.contains("BEGIN PRIVATE KEY"));
+        assert!(cert_pem.contains("BEGIN CERTIFICATE"));
+        // 产物完整性：导出的 DER 与合成原文逐字节一致。
+        let expected = crate::test_materials::generate_bytes();
+        assert_eq!(pem_der(&key_pem, "PRIVATE KEY"), expected.key_der);
+        assert_eq!(pem_der(&cert_pem, "CERTIFICATE"), expected.cert_der);
+        // 确定性：二次生成字节一致。
+        let again_dir = crate::test_materials::unique_dir("p12-determinism");
+        let again = crate::test_materials::write_all(&again_dir).expect("合成测试材料失败");
+        assert_eq!(fs::read(&mats.p12).unwrap(), fs::read(&again.p12).unwrap());
+        assert_eq!(
+            fs::read_to_string(&mats.key_pem).unwrap(),
+            fs::read_to_string(&again.key_pem).unwrap()
+        );
+        std::fs::remove_dir_all(&mats.dir).ok();
+        std::fs::remove_dir_all(&again_dir).ok();
+    }
+
+    #[test]
+    fn synth_crypto_matches_independent_vectors() {
+        // 合成 writer 的派生/加密与外部实现一致（已知答案，防漂移）。
+        // PBKDF2 参考值来自 Python hashlib.pbkdf2_hmac，AES 参考值来自
+        // `openssl enc -aes-256-cbc`（同密钥/IV/明文逐字节比对过）。
+        // 口令取原始字节，与 openssl pkcs12 -export 行为一致。
+        let pw = b"yopu-test-p12";
+        let salt = b"YOPU-TEST-SALT-00";
+        let key = crate::test_materials::pbkdf2_hmac_sha256_pub(pw, salt, 2048, 32);
+        let expected_key: [u8; 32] = [
+            0x73, 0x1e, 0x4b, 0xd7, 0xe1, 0xa2, 0x42, 0xc6, 0x09, 0x5d, 0xf8, 0x03, 0xb9, 0x0e,
+            0x58, 0xd9, 0x14, 0x19, 0x82, 0x6d, 0xeb, 0xb0, 0x73, 0x96, 0x06, 0xa8, 0x65, 0x2b,
+            0x1f, 0xaf, 0xd8, 0x4c,
+        ];
+        assert_eq!(key, expected_key.to_vec());
+        // 导入侧同一份 PBKDF2 实现也必须一致（双实现互锁）。
+        let from_importer = pbkdf2(Prf::Sha256, pw, salt, 2048, 32).unwrap();
+        assert_eq!(from_importer, key);
+        let pt = b"hello world test!!!hello world test!!!";
+        let ct = crate::test_materials::aes_cbc_encrypt_pub(&key, b"YOPU-TEST-IV-000", pt);
+        let expected_ct: [u8; 48] = [
+            0x6c, 0xe9, 0x3e, 0xa9, 0xe3, 0x6a, 0x76, 0x90, 0x5e, 0x98, 0x5d, 0x83, 0x08, 0x5d,
+            0x7f, 0x6f, 0x09, 0x0a, 0xf4, 0xad, 0xdc, 0xdd, 0x08, 0x1c, 0x4f, 0xca, 0xf0, 0xd8,
+            0x88, 0x6e, 0xeb, 0xde, 0xef, 0x03, 0x95, 0x49, 0x43, 0x62, 0xd2, 0x3e, 0x44, 0x68,
+            0xb4, 0xe4, 0xe9, 0x97, 0xeb, 0x8a,
+        ];
+        assert_eq!(ct, expected_ct.to_vec());
+    }
+
+    #[test]
+    fn import_p12_rejects_bad_material() {
+        let mats = synth();
+        let dir = &mats.dir;
+        let key = dir.join("key.pem");
+        let cert = dir.join("cert.pem");
+        let key_str = key.to_str().unwrap();
+        let cert_str = cert.to_str().unwrap();
+        let good = mats.p12.to_str().unwrap();
+        let password = crate::test_materials::TEST_P12_PASSWORD;
+        // 错误口令。
+        assert!(import_p12(good, "wrong-password", key_str, cert_str).is_err());
+        // 截断的 P12。
+        let full = fs::read(good).unwrap();
+        let truncated = dir.join("truncated.p12");
+        fs::write(&truncated, &full[..full.len() / 2]).unwrap();
+        assert!(import_p12(truncated.to_str().unwrap(), password, key_str, cert_str).is_err());
+        // 空文件与非 P12 文本。
+        let empty = dir.join("empty.p12");
+        fs::write(&empty, b"").unwrap();
+        assert!(import_p12(empty.to_str().unwrap(), password, key_str, cert_str).is_err());
+        let text = dir.join("text.p12");
+        fs::write(&text, b"not a p12 file at all").unwrap();
+        assert!(import_p12(text.to_str().unwrap(), password, key_str, cert_str).is_err());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

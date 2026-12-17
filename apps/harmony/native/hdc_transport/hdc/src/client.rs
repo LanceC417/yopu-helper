@@ -2,18 +2,18 @@
 
 use crate::parser::ParsedCommand;
 use crate::server;
-use hdc_protocol::config::{get_version, HdcCommand, HANDSHAKE_MESSAGE, BANNER_SIZE, KEY_MAX_SIZE};
+use hdc_protocol::config::{get_version, HdcCommand, BANNER_SIZE, HANDSHAKE_MESSAGE, KEY_MAX_SIZE};
 
-#[cfg(target_os = "windows")]
-use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, SetConsoleMode, ReadConsoleInputW, INPUT_RECORD, KEY_EVENT,
-    KEY_EVENT_RECORD, STD_INPUT_HANDLE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
-    ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT,
-};
 use std::io::{self, Error, ErrorKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, error, warn};
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::System::Console::{
+    GetConsoleMode, GetStdHandle, ReadConsoleInputW, SetConsoleMode, ENABLE_ECHO_INPUT,
+    ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, INPUT_RECORD,
+    KEY_EVENT, KEY_EVENT_RECORD, STD_INPUT_HANDLE,
+};
 
 pub struct Client {
     command: HdcCommand,
@@ -26,14 +26,14 @@ pub struct Client {
 
 impl Client {
     pub async fn new(parsed_cmd: &ParsedCommand) -> io::Result<Self> {
-        let command = parsed_cmd.command.ok_or_else(|| {
-            Error::new(ErrorKind::InvalidInput, "command is None")
-        })?;
+        let command = parsed_cmd
+            .command
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "command is None"))?;
         let connect_key = crate::parser::auto_connect_key(&parsed_cmd.connect_key, command);
 
-        let stream = TcpStream::connect(&parsed_cmd.server_addr).await.map_err(|e| {
-            Error::new(ErrorKind::Other, format!("Connect to server failed: {e}"))
-        })?;
+        let stream = TcpStream::connect(&parsed_cmd.server_addr)
+            .await
+            .map_err(|e| Error::new(ErrorKind::Other, format!("Connect to server failed: {e}")))?;
 
         let (rd, wr) = stream.into_split();
 
@@ -53,11 +53,18 @@ impl Client {
 
     pub async fn handshake(&mut self) -> io::Result<()> {
         let recv = self.recv().await?;
-        let msg = std::str::from_utf8(&recv[..HANDSHAKE_MESSAGE.len()])
-            .map_err(|e| Error::new(ErrorKind::InvalidData, format!("handshake from_utf8 error: {e}")))?;
+        let msg = std::str::from_utf8(&recv[..HANDSHAKE_MESSAGE.len()]).map_err(|e| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("handshake from_utf8 error: {e}"),
+            )
+        })?;
 
         if msg != HANDSHAKE_MESSAGE {
-            return Err(Error::new(ErrorKind::InvalidData, "Recv server-hello failed"));
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Recv server-hello failed",
+            ));
         }
 
         let mut buf = Vec::with_capacity(BANNER_SIZE + KEY_MAX_SIZE);
@@ -83,21 +90,30 @@ impl Client {
     async fn recv(&mut self) -> io::Result<Vec<u8>> {
         debug!("channel recv buf");
         let len_bytes = self.read_exact_bytes(4, true).await?;
-        let expected_size = u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        let expected_size =
+            u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
         self.read_exact_bytes(expected_size, false).await
     }
 
     async fn read_exact_bytes(&mut self, size: usize, frame_boundary: bool) -> io::Result<Vec<u8>> {
-        let rd = self.rd.as_mut().ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
+        let rd = self
+            .rd
+            .as_mut()
+            .ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
         let mut buf = vec![0u8; size];
         let mut read = 0;
         while read < size {
             match rd.read(&mut buf[read..]).await {
-                Ok(0) => return Err(if frame_boundary && read == 0 {
-                    Error::new(ErrorKind::ConnectionAborted, "peer closed")
-                } else {
-                    Error::new(ErrorKind::UnexpectedEof, "peer closed during response frame")
-                }),
+                Ok(0) => {
+                    return Err(if frame_boundary && read == 0 {
+                        Error::new(ErrorKind::ConnectionAborted, "peer closed")
+                    } else {
+                        Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "peer closed during response frame",
+                        )
+                    })
+                }
                 Ok(n) => read += n,
                 Err(e) => return Err(e),
             }
@@ -106,8 +122,8 @@ impl Client {
     }
 
     pub async fn execute_command(&mut self) -> io::Result<()> {
-        let entire_cmd = self.params.join(" ");
-        debug!("execute command params: {entire_cmd}");
+        // Debug only: never re-serialized, so spaces here cannot break framing.
+        debug!("execute command params: {:?}", self.params);
 
         match self.command {
             HdcCommand::KernelTargetList
@@ -121,9 +137,7 @@ impl Client {
             }
             HdcCommand::AppInit => self.app_install_task().await,
             HdcCommand::AppUninstall => self.app_uninstall_task().await,
-            HdcCommand::UnityRunmode
-            | HdcCommand::UnityReboot
-            | HdcCommand::UnityRemount => {
+            HdcCommand::UnityRunmode | HdcCommand::UnityReboot | HdcCommand::UnityRemount => {
                 // Official RunMode: 'tmode' without an argument is rejected client-side.
                 if self.command == HdcCommand::UnityRunmode && self.params.len() < 2 {
                     return Err(Error::new(ErrorKind::Other, "Error input parameter"));
@@ -154,7 +168,8 @@ impl Client {
                 Ok(())
             }
             HdcCommand::SpawnSub => {
-                self.send(self.params.join(" ").as_bytes()).await;
+                self.send(&crate::parser::try_encode_params(&self.params)?)
+                    .await;
                 self.loop_recv().await
             }
             _ => Err(Error::new(
@@ -165,12 +180,14 @@ impl Client {
     }
 
     async fn unity_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv().await
     }
 
     async fn wait_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv_waitfor().await
     }
 
@@ -178,12 +195,14 @@ impl Client {
         if self.params.len() >= 2 && self.params[1].starts_with("-r") {
             self.params[1] = "r".to_string();
         }
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv().await
     }
 
     async fn jdwp_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv().await
     }
 
@@ -191,17 +210,26 @@ impl Client {
         if self.params.len() == 1 {
             // Interactive shell
             self.send(b"shell\0").await;
-            let rd = self.rd.take().ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
-            let wr = self.wr.take().ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
+            let rd = self
+                .rd
+                .take()
+                .ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
+            let wr = self
+                .wr
+                .take()
+                .ok_or_else(|| Error::new(ErrorKind::Other, "stream closed"))?;
             return interactive_shell_loop(rd, wr).await;
         }
-        let cmd = self.params.join(" ");
-        self.send(cmd.as_bytes()).await;
+        // Shell lines are forwarded to the daemon as one command line; the
+        // client->server hop itself stays losslessly framed by try_encode_params.
+        let cmd = crate::parser::try_encode_params(&self.params)?;
+        self.send(&cmd).await;
         self.loop_recv().await
     }
 
     async fn forward_task(&mut self) -> io::Result<()> {
-        if (self.command == HdcCommand::ForwardRemove || self.command == HdcCommand::ForwardRportRemove)
+        if (self.command == HdcCommand::ForwardRemove
+            || self.command == HdcCommand::ForwardRportRemove)
             && self.params.len() < 2
         {
             return Err(Error::new(ErrorKind::InvalidInput, "Too few arguments."));
@@ -211,12 +239,14 @@ impl Client {
         {
             return Err(Error::new(ErrorKind::InvalidInput, "Too few arguments."));
         }
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv().await
     }
 
     async fn general_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         loop {
             let recv = match self.recv().await {
                 Ok(recv) => recv,
@@ -225,7 +255,12 @@ impl Client {
             };
             match String::from_utf8(recv) {
                 Ok(msg) => self.output.push_str(&msg),
-                Err(err) => return Err(Error::new(ErrorKind::InvalidData, format!("recv data to str failed: {err}"))),
+                Err(err) => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("recv data to str failed: {err}"),
+                    ))
+                }
             }
         }
     }
@@ -234,7 +269,8 @@ impl Client {
         if self.params.len() <= 1 {
             return self.general_task().await;
         }
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         let mut file = tokio::fs::File::create(self.params[1].as_str()).await?;
         loop {
             let recv = self.recv().await?;
@@ -253,7 +289,7 @@ impl Client {
             params.insert(command_field_count, "-cwd".to_string());
             params.insert(command_field_count + 1, s);
         }
-        self.send(params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&params)?).await;
         self.loop_recv().await
     }
 
@@ -286,7 +322,8 @@ impl Client {
                     if let HdcCommand::KernelWaitFor = self.command {
                         let wait_for = "[Fail]No any connected target\r\n".to_string();
                         if wait_for == String::from_utf8(recv).expect("invalid UTF-8") {
-                            self.send(self.params.join(" ").as_bytes()).await;
+                            self.send(&crate::parser::try_encode_params(&self.params)?)
+                                .await;
                             tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
                         } else {
                             std::process::exit(0);
@@ -306,12 +343,13 @@ impl Client {
         params.insert(command_field_count, "-cwd".to_string());
         params.insert(command_field_count + 1, s);
 
-        self.send(params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&params)?).await;
         self.loop_recv().await
     }
 
     async fn app_uninstall_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         // The daemon closes the command channel after replying. Preserve that
         // reply for callers; a clean EOF is not an uninstall failure.
         self.loop_recv().await
@@ -325,18 +363,19 @@ impl Client {
         params.insert(command_field_count, "-cwd".to_string());
         params.insert(command_field_count + 1, s);
 
-        self.send(params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&params)?).await;
         self.loop_recv().await
     }
 
     async fn flashd_task(&mut self) -> io::Result<()> {
-        self.send(self.params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&self.params)?)
+            .await;
         self.loop_recv().await
     }
 
     async fn check_server_task(&mut self) -> io::Result<()> {
         let params = self.params.clone();
-        self.send(params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&params)?).await;
 
         let recv = self.recv().await?;
         const CMD_U8_LEN: usize = 2;
@@ -351,8 +390,9 @@ impl Client {
         if cmd as u32 != HdcCommand::KernelCheckServer.as_u32() {
             return Err(Error::new(ErrorKind::InvalidData, "recv cmd error"));
         }
-        let s_ver = String::from_utf8(version_slice.to_vec())
-            .map_err(|err| Error::new(ErrorKind::InvalidData, format!("from_utf8 failed: {err}")))?;
+        let s_ver = String::from_utf8(version_slice.to_vec()).map_err(|err| {
+            Error::new(ErrorKind::InvalidData, format!("from_utf8 failed: {err}"))
+        })?;
         // Format expected by DevEco Studio: "client Ver: x.x.x.x, server Ver: x.x.x.x"
         println!("client {}, server {}", get_version(), s_ver);
         Ok(())
@@ -360,11 +400,12 @@ impl Client {
 
     async fn version_task(&mut self) -> io::Result<()> {
         let params = self.params.clone();
-        self.send(params.join(" ").as_bytes()).await;
+        self.send(&crate::parser::try_encode_params(&params)?).await;
 
         let recv = self.recv().await?;
-        let s_ver = String::from_utf8(recv)
-            .map_err(|err| Error::new(ErrorKind::InvalidData, format!("from_utf8 failed: {err}")))?;
+        let s_ver = String::from_utf8(recv).map_err(|err| {
+            Error::new(ErrorKind::InvalidData, format!("from_utf8 failed: {err}"))
+        })?;
         println!("{}", s_ver);
         Ok(())
     }
@@ -390,10 +431,8 @@ struct ConsoleModeGuard {
 impl ConsoleModeGuard {
     fn new() -> Option<Self> {
         use windows_sys::Win32::System::Console::{
-            GetConsoleMode, GetStdHandle, SetConsoleMode,
-            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
-            ENABLE_VIRTUAL_TERMINAL_INPUT,
-            STD_INPUT_HANDLE,
+            GetConsoleMode, GetStdHandle, SetConsoleMode, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT,
+            ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, STD_INPUT_HANDLE,
         };
         unsafe {
             let handle = GetStdHandle(STD_INPUT_HANDLE);
@@ -419,9 +458,7 @@ impl ConsoleModeGuard {
 #[cfg(target_os = "windows")]
 impl Drop for ConsoleModeGuard {
     fn drop(&mut self) {
-        use windows_sys::Win32::System::Console::{
-            GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE,
-        };
+        use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE};
         unsafe {
             let handle = GetStdHandle(STD_INPUT_HANDLE);
             if handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
@@ -472,8 +509,8 @@ impl Drop for ConsoleModeGuard {
 #[cfg(target_os = "windows")]
 fn read_console_raw(buf: &mut [u8]) -> io::Result<usize> {
     use windows_sys::Win32::System::Console::{
-        GetStdHandle, ReadConsoleInputW, KEY_EVENT, STD_INPUT_HANDLE,
-        INPUT_RECORD, LEFT_CTRL_PRESSED, RIGHT_CTRL_PRESSED,
+        GetStdHandle, ReadConsoleInputW, INPUT_RECORD, KEY_EVENT, LEFT_CTRL_PRESSED,
+        RIGHT_CTRL_PRESSED, STD_INPUT_HANDLE,
     };
     unsafe {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
@@ -508,16 +545,16 @@ fn read_console_raw(buf: &mut [u8]) -> io::Result<usize> {
             // Virtual keys that have no UnicodeChar (arrow keys, etc.).
             if ch == 0 {
                 let seq = match key_event.wVirtualKeyCode {
-                    0x21 => Some(b"\x1b[5~".as_slice()),   // VK_PRIOR  (PageUp)
-                    0x22 => Some(b"\x1b[6~".as_slice()),   // VK_NEXT   (PageDown)
-                    0x23 => Some(b"\x1b[F".as_slice()),    // VK_END
-                    0x24 => Some(b"\x1b[H".as_slice()),    // VK_HOME
-                    0x25 => Some(b"\x1b[D".as_slice()),    // VK_LEFT
-                    0x26 => Some(b"\x1b[A".as_slice()),    // VK_UP
-                    0x27 => Some(b"\x1b[C".as_slice()),    // VK_RIGHT
-                    0x28 => Some(b"\x1b[B".as_slice()),    // VK_DOWN
-                    0x2D => Some(b"\x1b[2~".as_slice()),   // VK_INSERT
-                    0x2E => Some(b"\x1b[3~".as_slice()),   // VK_DELETE
+                    0x21 => Some(b"\x1b[5~".as_slice()), // VK_PRIOR  (PageUp)
+                    0x22 => Some(b"\x1b[6~".as_slice()), // VK_NEXT   (PageDown)
+                    0x23 => Some(b"\x1b[F".as_slice()),  // VK_END
+                    0x24 => Some(b"\x1b[H".as_slice()),  // VK_HOME
+                    0x25 => Some(b"\x1b[D".as_slice()),  // VK_LEFT
+                    0x26 => Some(b"\x1b[A".as_slice()),  // VK_UP
+                    0x27 => Some(b"\x1b[C".as_slice()),  // VK_RIGHT
+                    0x28 => Some(b"\x1b[B".as_slice()),  // VK_DOWN
+                    0x2D => Some(b"\x1b[2~".as_slice()), // VK_INSERT
+                    0x2E => Some(b"\x1b[3~".as_slice()), // VK_DELETE
                     // Ctrl+A .. Ctrl+Z when UnicodeChar is empty.
                     0x41..=0x5A if ctrl => {
                         buf[0] = (key_event.wVirtualKeyCode - 0x40) as u8;
@@ -578,7 +615,8 @@ async fn interactive_shell_loop(
                         Ok(n) => Ok(Some(buf[..n].to_vec())),
                         Err(e) => Err(e),
                     }
-                }).await;
+                })
+                .await;
                 match result {
                     Ok(Ok(Some(data))) => {
                         if stdin_tx.send(data).await.is_err() {
@@ -661,13 +699,23 @@ pub async fn run_client_mode(parsed_cmd: ParsedCommand) -> io::Result<()> {
             if parsed_cmd.parameters.contains(&"-r".to_string()) {
                 server::server_kill().await;
             }
-            server::server_fork(&parsed_cmd.server_addr, parsed_cmd.log_level, &parsed_cmd.forward_listen_ip).await;
+            server::server_fork(
+                &parsed_cmd.server_addr,
+                parsed_cmd.log_level,
+                &parsed_cmd.forward_listen_ip,
+            )
+            .await;
             return Ok(());
         }
         Some(HdcCommand::KernelServerKill) => {
             server::server_kill().await;
             if parsed_cmd.parameters.contains(&"-r".to_string()) {
-                server::server_fork(&parsed_cmd.server_addr, parsed_cmd.log_level, &parsed_cmd.forward_listen_ip).await;
+                server::server_fork(
+                    &parsed_cmd.server_addr,
+                    parsed_cmd.log_level,
+                    &parsed_cmd.forward_listen_ip,
+                )
+                .await;
             }
             return Ok(());
         }
@@ -688,7 +736,12 @@ pub async fn run_client_mode(parsed_cmd: ParsedCommand) -> io::Result<()> {
     if parsed_cmd.launch_server {
         // Check if server is running; if not, start it
         if TcpStream::connect(&parsed_cmd.server_addr).await.is_err() {
-            server::server_fork(&parsed_cmd.server_addr, parsed_cmd.log_level, &parsed_cmd.forward_listen_ip).await;
+            server::server_fork(
+                &parsed_cmd.server_addr,
+                parsed_cmd.log_level,
+                &parsed_cmd.forward_listen_ip,
+            )
+            .await;
             // Give server time to start
             tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         }
@@ -713,13 +766,21 @@ mod uninstall_tests {
 
     async fn uninstall_reply(reply: Vec<u8>) -> (io::Result<()>, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let stream = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
         let (mut peer, _) = listener.accept().await.unwrap();
         let writer = tokio::spawn(async move {
             let size = peer.read_u32().await.unwrap() as usize;
             let mut command = vec![0; size];
             peer.read_exact(&mut command).await.unwrap();
-            assert_eq!(command, b"uninstall com.example.test");
+            assert_eq!(
+                command,
+                crate::parser::encode_params(&[
+                    "uninstall".to_string(),
+                    "com.example.test".to_string()
+                ])
+            );
             peer.write_all(&reply).await.unwrap();
             peer.shutdown().await.unwrap();
         });
@@ -727,7 +788,10 @@ mod uninstall_tests {
         let mut client = Client {
             command: HdcCommand::AppUninstall,
             params: vec!["uninstall".into(), "com.example.test".into()],
-            connect_key: String::new(), rd: Some(rd), wr: Some(wr), output: String::new(),
+            connect_key: String::new(),
+            rd: Some(rd),
+            wr: Some(wr),
+            output: String::new(),
         };
         let result = client.execute_command().await;
         writer.await.unwrap();
@@ -759,8 +823,11 @@ mod uninstall_tests {
 
     #[tokio::test]
     async fn rejects_truncated_response_frames() {
-        for reply in [vec![0, 0], 10_u32.to_be_bytes().to_vec(),
-            [&10_u32.to_be_bytes()[..], b"abc"].concat()] {
+        for reply in [
+            vec![0, 0],
+            10_u32.to_be_bytes().to_vec(),
+            [&10_u32.to_be_bytes()[..], b"abc"].concat(),
+        ] {
             let (result, _) = uninstall_reply(reply).await;
             assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
         }

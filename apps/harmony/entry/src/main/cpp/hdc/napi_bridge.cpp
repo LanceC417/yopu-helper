@@ -36,6 +36,8 @@ extern "C" int yopu_sign_import_p12(const char* p12_path, const char* password,
 extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_material(const char* key_path, const char* cert_path,
+                                         char* error_buffer, size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
@@ -80,6 +82,7 @@ enum class TaskKind {
   BundleName,
   ImportP12,
   ProfileExpiry,
+  VerifyMaterial,
   ServiceAccountJwt,
 };
 
@@ -145,6 +148,10 @@ void Execute(napi_env, void* data) {
       task->result = yopu_sign_profile_expiry(
           task->arg0.c_str(), task->output.data(), task->output.size(),
           &task->output_length, task->error.data(), task->error.size());
+      break;
+    case TaskKind::VerifyMaterial:
+      task->result = yopu_sign_verify_material(
+          task->arg0.c_str(), task->arg1.c_str(), task->error.data(), task->error.size());
       break;
     case TaskKind::ServiceAccountJwt:
       task->result = yopu_service_account_jwt(
@@ -358,6 +365,21 @@ napi_value ServiceAccountJwt(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+napi_value VerifyMaterial(napi_env env, napi_callback_info info) {
+  napi_value args[2]{};
+  if (!ReadArgs(env, info, 2, args)) return nullptr;
+  auto* state = new HdcWork();
+  state->kind = TaskKind::VerifyMaterial;
+  if (!ReadString(env, args[0], state->arg0) || !ReadString(env, args[1], state->arg1)) {
+    delete state;
+    napi_throw_type_error(env, nullptr, "参数无效");
+    return nullptr;
+  }
+  napi_value promise = nullptr;
+  if (!QueueWork(env, state, "yopuVerifyMaterial", &promise)) return nullptr;
+  return promise;
+}
+
 napi_value OAuthStart(napi_env env, napi_callback_info info) {
   napi_value args[3]{};
   if (!ReadArgs(env, info, 3, args)) return nullptr;
@@ -431,6 +453,7 @@ napi_value Init(napi_env env, napi_value exports) {
       {"hapBundleName", nullptr, HapBundleName, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"importP12", nullptr, ImportP12, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"profileExpiry", nullptr, ProfileExpiry, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"verifyMaterial", nullptr, VerifyMaterial, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"serviceAccountJwt", nullptr, ServiceAccountJwt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthStart", nullptr, OAuthStart, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthPoll", nullptr, OAuthPoll, nullptr, nullptr, nullptr, napi_default, nullptr},

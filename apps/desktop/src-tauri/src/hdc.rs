@@ -191,8 +191,9 @@ impl HdcClient {
                 AppError::Timeout { .. } => e,
                 other => AppError::InstallFailed(other.to_string()),
             })?;
-        // install 成功输出包含 "install bundle successfully"
-        if out.to_lowercase().contains("success") {
+        // 成功回执见 install_receipt_ok：完整成功语义，空/进度/断开/错误混合
+        // 一律不算成功（"unsuccessful" 含 success 子串，必须按词元判定）。
+        if install_receipt_ok(&out) {
             Ok(out)
         } else {
             Err(AppError::InstallFailed(if out.is_empty() {
@@ -244,6 +245,48 @@ pub fn validate_wireless_address(address: &str) -> AppResult<()> {
         return Err(AppError::Other("无线调试端口不能为 0。".into()));
     }
     Ok(())
+}
+
+/// `hdc install` 成功回执判定：完整成功语义。
+/// - 空输出 → false（结果未知，由调用方提示用户在手机上确认）；
+/// - 任一行含错误词元（fail/failed/error/unsuccessful/断开等）→ false，
+///   即使同批输出里出现 success 也不得成功（错误混合）；
+/// - 否则任一行出现 success/successful/successfully 词元 → true；
+/// - 仅进度等其他输出 → false。
+///   错误优先于成功、按词元而非子串匹配，"unsuccessful" 不会被误判。
+pub fn install_receipt_ok(out: &str) -> bool {
+    let mut saw_success = false;
+    for line in out.lines() {
+        let tokens: Vec<String> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if tokens.iter().any(|t| {
+            matches!(
+                t.as_str(),
+                "fail"
+                    | "failed"
+                    | "failure"
+                    | "error"
+                    | "exception"
+                    | "unsuccessful"
+                    | "denied"
+                    | "timeout"
+                    | "offline"
+                    | "disconnected"
+            )
+        }) {
+            return false;
+        }
+        if tokens
+            .iter()
+            .any(|t| t == "success" || t == "successful" || t == "successfully")
+        {
+            saw_success = true;
+        }
+    }
+    saw_success
 }
 
 /// hdc 退出码为 0 但输出含失败文本时的识别。
@@ -353,6 +396,35 @@ mod tests {
         assert!(validate_wireless_address("192.168.1.10:abc").is_err());
         assert!(validate_wireless_address(":12345").is_err());
         assert!(validate_wireless_address("192.168.1.10:0").is_err());
+    }
+
+    /// P0-收尾 回归：install 成功回执必须是完整成功语义；
+    /// 空响应/仅进度/中途断开/错误混合一律不得判 success。
+    #[test]
+    fn install_receipt_rejects_non_success() {
+        // 空响应：结果未知，不得成功。
+        assert!(!install_receipt_ok(""));
+        assert!(!install_receipt_ok("   \n  "));
+        // 仅进度：无成功行，不得成功。
+        assert!(!install_receipt_ok(
+            "Uploading file... 50%\nUploading file... 100%"
+        ));
+        // 中途断开。
+        assert!(!install_receipt_ok("Uploading file... 30%\nConnect failed"));
+        assert!(!install_receipt_ok("device offline"));
+        // 错误混合：即使出现 success 字样也不得成功。
+        assert!(!install_receipt_ok(
+            "install bundle successfully\nerror: install failed"
+        ));
+        assert!(!install_receipt_ok("[Fail] install bundle"));
+        // 子串陷阱：unsuccessful 含 success 子串，不得成功。
+        assert!(!install_receipt_ok("install unsuccessful"));
+        // 真成功。
+        assert!(install_receipt_ok("install bundle successfully"));
+        assert!(install_receipt_ok("[Info] install bundle successfully."));
+        assert!(install_receipt_ok(
+            "App install path:/data/app\ninstall bundle Successfully"
+        ));
     }
 
     #[test]

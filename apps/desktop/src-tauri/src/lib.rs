@@ -8,14 +8,18 @@
 //! - `state`：会话状态、钥匙串 token、续期判断
 //! - `commands`：Tauri commands（前端唯一入口）
 //! - `error`：统一错误类型（中文友好信息）
+//! - `import_store`：导入签名材料的版本化存储（P0-2 事务提交/恢复）
+//! - `online_store`：在线申请材料的版本化存储与崩溃恢复（P0-3 / P1-02）
 
 mod agc;
 mod commands;
 mod error;
 mod hap;
 mod hdc;
-mod sign;
+mod import_store;
+mod online_store;
 mod service_account;
+mod sign;
 mod state;
 
 use state::AppState;
@@ -51,6 +55,11 @@ pub fn run() {
             commands::exchange_oauth_code,
             commands::has_session,
             commands::prepare_signing,
+            commands::save_agc_app_id,
+            commands::clear_imported_signing,
+            commands::switch_to_online_source,
+            commands::get_saved_imported_version,
+            commands::switch_to_imported_source,
             commands::parse_hap,
             commands::sign_and_install,
             commands::check_renewal,

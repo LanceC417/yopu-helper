@@ -46,8 +46,9 @@ pub fn parse_credential(json: &str) -> Result<ServiceAccountCredential, String> 
     if trimmed.is_empty() {
         return Err("Service Account 凭据内容为空".into());
     }
-    let cred: ServiceAccountCredential = serde_json::from_str(trimmed)
-        .map_err(|e| format!("Service Account 凭据解析失败（{e}）：请选择从 AGC 下载的私有密钥 JSON 文件"))?;
+    let cred: ServiceAccountCredential = serde_json::from_str(trimmed).map_err(|e| {
+        format!("Service Account 凭据解析失败（{e}）：请选择从 AGC 下载的私有密钥 JSON 文件")
+    })?;
     let key_id = cred.key_id.trim().to_string();
     let sub_account = cred.sub_account.trim().to_string();
     if key_id.is_empty() {
@@ -98,11 +99,7 @@ pub fn build_service_account_jwt(json: &str, now: i64) -> Result<String, String>
     })
     .map_err(|e| format!("JWT 载荷序列化失败：{e}"))?;
     let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let signing_input = format!(
-        "{}.{}",
-        engine.encode(header),
-        engine.encode(claims)
-    );
+    let signing_input = format!("{}.{}", engine.encode(header), engine.encode(claims));
     let signing_key = SigningKey::<Sha256>::new(key);
     let signature = signing_key.sign_with_rng(&mut OsRng, signing_input.as_bytes());
     let sig_b64 = engine.encode(signature.to_bytes());
@@ -171,6 +168,8 @@ mod ps256_tests {
         let signature = Signature::try_from(sig_bytes.as_slice()).unwrap();
         let verifying = VerifyingKey::<Sha256>::new(key.to_public_key());
         let signing_input = format!("{}.{}", parts[0], parts[1]);
-        verifying.verify(signing_input.as_bytes(), &signature).unwrap();
+        verifying
+            .verify(signing_input.as_bytes(), &signature)
+            .unwrap();
     }
 }

@@ -215,7 +215,7 @@ const principles = [
         </div>
         <div class="renewal__number">
           <strong>3</strong>
-          <span>天前提醒<small>未实名或导入材料</small></span>
+          <span>天前提醒<small>未实名 · 导入材料 · 未知</small></span>
         </div>
       </div>
     </div>

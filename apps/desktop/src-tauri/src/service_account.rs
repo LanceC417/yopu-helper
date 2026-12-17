@@ -12,7 +12,6 @@ use rsa::signature::{RandomizedSigner, SignatureEncoding};
 use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sha2::Sha256;
 
 const DEFAULT_TOKEN_URI: &str = "https://oauth-login.cloud.huawei.com/oauth2/v3/token";
@@ -46,8 +45,9 @@ pub fn parse_credential(json: &str) -> Result<ServiceAccountCredential, String> 
     if trimmed.is_empty() {
         return Err("Service Account 凭据内容为空".into());
     }
-    let cred: ServiceAccountCredential = serde_json::from_str(trimmed)
-        .map_err(|e| format!("Service Account 凭据解析失败（{e}）：请选择从 AGC 下载的私有密钥 JSON 文件"))?;
+    let cred: ServiceAccountCredential = serde_json::from_str(trimmed).map_err(|e| {
+        format!("Service Account 凭据解析失败（{e}）：请选择从 AGC 下载的私有密钥 JSON 文件")
+    })?;
     let key_id = cred.key_id.trim().to_string();
     let sub_account = cred.sub_account.trim().to_string();
     if key_id.is_empty() {
@@ -98,33 +98,16 @@ pub fn build_service_account_jwt(json: &str, now: i64) -> Result<String, String>
     })
     .map_err(|e| format!("JWT 载荷序列化失败：{e}"))?;
     let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let signing_input = format!(
-        "{}.{}",
-        engine.encode(header),
-        engine.encode(claims)
-    );
+    let signing_input = format!("{}.{}", engine.encode(header), engine.encode(claims));
     let signing_key = SigningKey::<Sha256>::new(key);
     let signature = signing_key.sign_with_rng(&mut OsRng, signing_input.as_bytes());
     let sig_b64 = engine.encode(signature.to_bytes());
     Ok(format!("{signing_input}.{sig_b64}"))
 }
 
-pub fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// 提取私有密钥 JSON 中与用户展示相关的非敏感摘要（不包含私钥）。
-pub fn credential_summary(json: &str) -> Result<serde_json::Value, String> {
-    let cred = parse_credential(json)?;
-    let _ = json!({});
-    Ok(json!({
-        "keyId": cred.key_id,
-        "subAccount": cred.sub_account,
-    }))
-}
+// 注意：本模块不重复定义时间函数，统一使用 crate::agc::now_unix；
+// 凭据展示直接使用 parse_credential 返回的 key_id / sub_account，
+// 不再保留一次性的 JSON 摘要函数，避免无调用者的公开 API。
 
 #[cfg(test)]
 mod tests {
@@ -171,6 +154,8 @@ mod ps256_tests {
         let signature = Signature::try_from(sig_bytes.as_slice()).unwrap();
         let verifying = VerifyingKey::<Sha256>::new(key.to_public_key());
         let signing_input = format!("{}.{}", parts[0], parts[1]);
-        verifying.verify(signing_input.as_bytes(), &signature).unwrap();
+        verifying
+            .verify(signing_input.as_bytes(), &signature)
+            .unwrap();
     }
 }

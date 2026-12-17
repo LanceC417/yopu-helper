@@ -13,6 +13,7 @@ import {
   oauthStop,
   signHap,
   udid,
+  verifyMaterial as nativeVerifyMaterial,
 } from 'libyopu_hdc.so';
 
 export interface HdcTransport {
@@ -38,6 +39,8 @@ export interface HdcTransport {
 
   profileExpiry(profilePath: string): Promise<number>;
 
+  verifyMaterial?(keyPath: string, certPath: string): Promise<void>;
+
   serviceAccountJwt(credentialJson: string): Promise<string>;
 
   oauthStart(port: number, callbackPath: string, expectedState: string): void;
@@ -48,15 +51,33 @@ export interface HdcTransport {
 }
 
 class NativeHdcTransport implements HdcTransport {
-  readonly available: boolean = true;
-  readonly unavailableReason: string = '';
+  readonly available: boolean;
+  readonly unavailableReason: string;
   private keyRoot: string;
 
   constructor(keyRoot: string) {
     this.keyRoot = keyRoot;
+    // 启动探针：disconnect 在无存活链路时应无副作用成功；抛错即 NAPI 不可用，
+    // 不再硬编码 available=true，如实反映加载/初始化失败并降级展示。
+    let reason: string = '';
+    try {
+      disconnectHdc();
+    } catch (err) {
+      const detail: string = err instanceof Error && err.message !== '' ? err.message : String(err);
+      reason = `内置 hdc 模块初始化失败：${detail}`;
+    }
+    this.available = reason === '';
+    this.unavailableReason = reason;
+  }
+
+  private ensureAvailable(): void {
+    if (!this.available) {
+      throw new Error(this.unavailableReason);
+    }
   }
 
   async connect(endpoint: string): Promise<string> {
+    this.ensureAvailable();
     const target: string = endpoint.trim();
     const model: string = await connectHdc(this.keyRoot, target);
     const clean: string = model.trim();
@@ -64,6 +85,7 @@ class NativeHdcTransport implements HdcTransport {
   }
 
   async install(target: string, hapPath: string): Promise<string> {
+    this.ensureAvailable();
     const output: string = await installHap(this.keyRoot, target.trim(), hapPath);
     return output.trim();
   }
@@ -77,31 +99,37 @@ class NativeHdcTransport implements HdcTransport {
   }
 
   async udid(target: string): Promise<string> {
+    this.ensureAvailable();
     const value: string = await udid(this.keyRoot, target.trim());
     return value.trim();
   }
 
   async generateKeypair(keyPath: string, csrPath: string): Promise<string> {
+    this.ensureAvailable();
     const value: string = await generateKeypair(keyPath, csrPath);
     return value.trim();
   }
 
   async signHap(inputHap: string, outputHap: string, keyPath: string, certPath: string,
     profilePath: string): Promise<string> {
+    this.ensureAvailable();
     const value: string = await signHap(inputHap, outputHap, keyPath, certPath, profilePath);
     return value.trim();
   }
 
   async hapBundleName(hapPath: string): Promise<string> {
+    this.ensureAvailable();
     const value: string = await hapBundleName(hapPath);
     return value.trim();
   }
 
   async importP12(p12Path: string, password: string, keyOut: string, certOut: string): Promise<void> {
+    this.ensureAvailable();
     await importP12(p12Path, password, keyOut, certOut);
   }
 
   async profileExpiry(profilePath: string): Promise<number> {
+    this.ensureAvailable();
     const raw: string = (await profileExpiry(profilePath)).trim();
     const value: number = Number.parseInt(raw, 10);
     if (!Number.isFinite(value)) {
@@ -110,7 +138,13 @@ class NativeHdcTransport implements HdcTransport {
     return value;
   }
 
+  async verifyMaterial(keyPath: string, certPath: string): Promise<void> {
+    this.ensureAvailable();
+    await nativeVerifyMaterial(keyPath, certPath);
+  }
+
   async serviceAccountJwt(credentialJson: string): Promise<string> {
+    this.ensureAvailable();
     const value: string = await serviceAccountJwt(credentialJson);
     return value.trim();
   }
@@ -124,6 +158,10 @@ class NativeHdcTransport implements HdcTransport {
   }
 
   oauthStop(): void {
+    if (!this.available) {
+      // 原生不可用时登录监听本就未启动，直接返回，不让 AuthService.cancelLogin 抛错。
+      return;
+    }
     try {
       oauthStop();
     } catch (err) {

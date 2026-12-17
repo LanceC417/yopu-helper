@@ -29,6 +29,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -42,7 +47,143 @@ jobs:
         run: npm run build --prefix apps/desktop
 
       - name: Check release build
-        run: cargo build --release --features custom-protocol --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo build --release --features custom-protocol --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
       - name: Test Rust backend
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+      - name: Clippy (no real keys, offline-safe)
+        run: cargo clippy --locked --all-targets --manifest-path apps/desktop/src-tauri/Cargo.toml -- -D warnings
+
+  desktop-typecheck:
+    name: Desktop typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci --prefix apps/desktop
+      - name: Typecheck (vue-tsc, no emit)
+        run: npx vue-tsc --noEmit
+        working-directory: apps/desktop
+      - name: HarmonyOS signing/credential behavior regression (in-memory mocks, no device)
+        run: node scripts/harmony-signing-behavior-review.cjs
+      - name: HarmonyOS UI guards/HAP store behavior regression (in-memory mocks, no device)
+        run: node scripts/harmony-ui-behavior-review.cjs
+      - name: HarmonyOS round-three Profile validation and interrupted commit recovery
+        run: |
+          node scripts/harmony-signing-round3-review.cjs
+          node scripts/harmony-signing-round3-extra-review.cjs
+      - name: HarmonyOS round-three extra signing and storage failure regression (synthetic fixtures, no real keys)
+        run: node scripts/harmony-signing-round3-extra.cjs
+      - name: HarmonyOS round-four storage failure and public entry review (synthetic fixtures, no real keys)
+        # 仅运行仓库内独立回归脚本 scripts/harmony-signing-round4-review.cjs（合成夹具）；不使用外部验收脚本或真实密钥。
+        run: node scripts/harmony-signing-round4-review.cjs
+      - name: HarmonyOS credential cross-store generations, rollback and restart reconciliation (synthetic fixtures, no real keys)
+        run: node scripts/harmony-signing-round6-auth-review.cjs
+      - name: HarmonyOS startup recovery gating and source confirmation (in-memory native mocks, no real keys)
+        run: node scripts/harmony-signing-round6-recovery-review.cjs
+      - name: HarmonyOS legacy appId confirmation and rebind UI (in-memory mocks, no real keys)
+        run: node scripts/harmony-signing-round7-rebind-ui-review.cjs
+
+  signing-core:
+    name: Signing core (Rust, no keys)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/harmony/native/hdc_bridge -> target
+      - name: Test hdc_bridge signing core (runtime-generated synthetic materials only)
+        run: cargo test --locked --manifest-path apps/harmony/native/hdc_bridge/Cargo.toml
+
+  hdc-unit:
+    name: hdc transport unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/harmony/native/hdc_transport/hdc -> target
+      - name: Test hdc protocol
+        run: cargo test --manifest-path apps/harmony/native/hdc_transport/hdc-protocol/Cargo.toml
+      - name: Test hdc transport
+        run: cargo test --manifest-path apps/harmony/native/hdc_transport/hdc/Cargo.toml
+
+  website:
+    name: Website build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Install website dependencies
+        run: npm ci --prefix website
+      - name: Build website (no fake downloads)
+        run: npm run build --prefix website
+
+  android-ci:
+    name: Android build/test/lint (no devices)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 cmake;3.31.6 ndk;30.0.16248370"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Assemble debug APK (no signing keys)
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+      - name: Unit tests
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
+      - name: Lint
+        run: ./gradlew --no-daemon --stacktrace lintDebug
+      - name: Android round-three upgrade and use-before-sign regression (synthetic JVM fixtures)
+        run: python3 ../../scripts/android-upgrade-behavior-review.py
+
+  regression:
+    name: Regression checks (docs/anchors, no secrets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify website anchors and no fake downloads
+        run: |
+          for id in demo hosts signing status faq download; do
+            grep -q "id=\"$id\"" website/src/pages/HomePage.vue || (echo "missing section #$id" && exit 1);
+          done
+          grep -q "测试版下载暂未开放" website/src/pages/HomePage.vue || (echo "download pending copy missing" && exit 1);
+          ! grep -R "立即下载.*\.dmg\|立即下载.*\.exe" website/src --include="*.vue" | grep -v "暂未开放" && echo "no fake download links"
+      - name: Verify renewal and bundle name policies
+        run: |
+          grep -q "仅当可信来源明确已实名时才按" docs/signing.md || (echo "P2-02 verified threshold policy missing" && exit 1);
+          grep -q "当前各端都使用到期前 3 天" docs/signing.md || (echo "conservative threshold default missing" && exit 1);
+          grep -q "更改应用展示名不会改写包名" docs/signing.md || (echo "bundle identity policy missing" && exit 1);
+          grep -q "当前 Profile 的到期时间" docs/usage.md || (echo "usage renewal policy missing" && exit 1);
+      - name: Verify product identifiers and build baselines
+        run: |
+          grep -q '"identifier": "com.yopu.helper"' apps/desktop/src-tauri/tauri.conf.json
+          grep -q '"productName": "有谱助手"' apps/desktop/src-tauri/tauri.conf.json
+          grep -q 'applicationId = "com.yopu.helper"' apps/android/app/build.gradle.kts
+          grep -q '"bundleName": "com.yopu.helper"' apps/harmony/AppScope/app.json5
+          grep -q 'compatibleSdkVersion.*26.0.0' apps/harmony/build-profile.json5
+          grep -q 'targetSdkVersion.*26.0.0' apps/harmony/build-profile.json5
+          grep -q 'minSdk = 36' apps/android/app/build.gradle.kts
+          grep -q 'LanceC417/yopu-helper' README.md

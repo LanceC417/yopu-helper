@@ -10,9 +10,58 @@ mod oauth_callback;
 pub mod p12;
 pub mod service_account;
 pub mod signing;
+#[cfg(test)]
+pub(crate) mod test_materials;
 
 static COMMAND_LOCK: Mutex<()> = Mutex::new(());
 const PREFERRED_PORT: u16 = 38710;
+
+/// 安装结果三态：成功 / 失败 / 未知（传输完成不等于安装成功）。
+///
+/// 与传输层（hdc `InstallOutcome`）统一语义：只有可靠成功回执才算成功；
+/// 空输出、纯进度、中断、超时一律判未知，不用 `contains("success")` 做模糊匹配。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStatus {
+    Success,
+    Failed,
+    Unknown,
+}
+
+fn hap_success_receipt_line(line: &str) -> bool {
+    // bm 回执全行精确匹配："install bundle successfully."，句点/中文句号可选。
+    // "uninstall bundle successfully." 与 "unsuccessful" 必须排除。
+    let trimmed = line.trim().trim_end_matches(['.', '。']).trim();
+    trimmed.eq_ignore_ascii_case("install bundle successfully")
+}
+
+fn install_failure_markers(lower: &str) -> bool {
+    lower.contains("[fail]")
+        || lower.contains("[error]")
+        || lower.contains("error:")
+        || lower.contains("failure")
+        || lower.contains("failed")
+        || lower.contains("install failed")
+        || lower.contains("not installed")
+}
+
+/// 对安装命令的完整标准输出做三态判定。
+pub fn classify_install_output(output: &str) -> InstallStatus {
+    let text = output.trim();
+    if text.is_empty() {
+        // 空输出（含只有进度行而无 bm 回执）一律未知，绝不判成功。
+        return InstallStatus::Unknown;
+    }
+    let lower = text.to_ascii_lowercase();
+    if install_failure_markers(&lower) {
+        return InstallStatus::Failed;
+    }
+    if text.lines().any(hap_success_receipt_line) {
+        InstallStatus::Success
+    } else {
+        // 纯进度行（"AppMod finish"/百分比等）没有 bm 回执：未知。
+        InstallStatus::Unknown
+    }
+}
 
 fn text_arg(pointer: *const c_char, label: &str) -> Result<String, String> {
     if pointer.is_null() {
@@ -72,9 +121,7 @@ fn validate_endpoint(value: &str) -> Result<(), String> {
     let ip: Ipv4Addr = host
         .parse()
         .map_err(|_| "请输入有效的 IPv4 地址".to_string())?;
-    let port: u16 = port_text
-        .parse()
-        .map_err(|_| "目标端口无效".to_string())?;
+    let port: u16 = port_text.parse().map_err(|_| "目标端口无效".to_string())?;
     if port < 1024 {
         return Err("目标端口应在 1024-65535 之间".into());
     }
@@ -115,11 +162,7 @@ fn sandbox_hap(root: &Path, hap_path: &str) -> Result<String, String> {
     Ok(canonical.to_string_lossy().to_string())
 }
 
-fn target_command(
-    port: u16,
-    arguments: &[String],
-    timeout: Duration,
-) -> Result<String, String> {
+fn target_command(port: u16, arguments: &[String], timeout: Duration) -> Result<String, String> {
     yopu_hdc_transport::command(port, arguments, timeout)
         .map_err(|error| format!("HDC 命令失败：{error}"))
 }
@@ -194,7 +237,7 @@ fn run_install(root: &str, target: &str, hap_path: &str) -> Result<String, Strin
     let port = start_host(&root)?;
     link_target(port, target)?;
 
-    let output = target_command(
+    let output = match target_command(
         port,
         &[
             "-t".into(),
@@ -204,21 +247,41 @@ fn run_install(root: &str, target: &str, hap_path: &str) -> Result<String, Strin
             hap,
         ],
         Duration::from_secs(300),
-    )?;
-    let trimmed = output.trim();
-    let lower = trimmed.to_lowercase();
-    if trimmed.contains("[Fail]")
-        || trimmed.contains("[ERROR]")
-        || lower.contains("failed to install")
-        || lower.contains("install failed")
-    {
-        return Err(if trimmed.is_empty() {
-            "安装失败".into()
-        } else {
-            trimmed.to_string()
-        });
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            // 传输中断/超时/连接失败：安装结果未知，不判失败。
+            return Err(format!(
+                "[Unknown]安装结果未知（{error}），请检查设备后重试"
+            ));
+        }
+    };
+    match classify_install_output(&output) {
+        // 传输完成不等于安装成功：只有 bm 成功回执才算成功。
+        InstallStatus::Success => Ok(output.trim().to_string()),
+        InstallStatus::Failed => {
+            // 统一三端语义：失败回执带 [Fail] 前缀，便于 UI 分状态。
+            let trimmed = output.trim();
+            if trimmed.is_empty() {
+                Err("[Fail]安装失败（无回执）".to_string())
+            } else if trimmed.contains("[Fail]") || trimmed.contains("[Unknown]") {
+                Err(trimmed.to_string())
+            } else {
+                Err(format!("[Fail]{trimmed}"))
+            }
+        }
+        InstallStatus::Unknown => {
+            // 空输出/纯进度/模糊文本：未知，不判成功。
+            let detail = output.trim();
+            if detail.is_empty() {
+                Err("[Unknown]安装结果未知（无回执），请检查设备后重试".to_string())
+            } else {
+                Err(format!(
+                    "[Unknown]安装结果未知（未收到安装成功回执），请检查设备后重试：{detail}"
+                ))
+            }
+        }
     }
-    Ok(trimmed.to_string())
 }
 
 #[no_mangle]
@@ -321,7 +384,6 @@ pub extern "C" fn yopu_hdc_disconnect(error_buffer: *mut c_char, error_capacity:
     }
 }
 
-
 fn run_udid(root: &str, target: &str) -> Result<String, String> {
     validate_endpoint(target)?;
     let root = sandbox_root(root)?;
@@ -363,7 +425,11 @@ fn run_udid(root: &str, target: &str) -> Result<String, String> {
         } else {
             clean
         };
-        if value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && value.len() >= 8 {
+        if value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && value.len() >= 8
+        {
             udid = value.to_string();
             break;
         }
@@ -579,7 +645,11 @@ pub extern "C" fn yopu_oauth_poll(
 #[no_mangle]
 pub extern "C" fn yopu_oauth_stop() -> i32 {
     let result = panic::catch_unwind(oauth_callback::stop);
-    if result.is_ok() { 0 } else { 1 }
+    if result.is_ok() {
+        0
+    } else {
+        1
+    }
 }
 
 fn raw_text_arg(pointer: *const c_char, label: &str, max_len: usize) -> Result<String, String> {
@@ -663,6 +733,34 @@ pub extern "C" fn yopu_sign_profile_expiry(
 }
 
 #[no_mangle]
+pub extern "C" fn yopu_sign_verify_material(
+    key_path: *const c_char,
+    cert_path: *const c_char,
+    error_buffer: *mut c_char,
+    error_capacity: usize,
+) -> i32 {
+    let result = panic::catch_unwind(|| -> Result<(), String> {
+        let key = text_arg(key_path, "私钥路径")?;
+        let cert = text_arg(cert_path, "证书路径")?;
+        signing::verify_material_binding_files(&key, &cert)
+    });
+    match result {
+        Ok(Ok(())) => {
+            write_error(error_buffer, error_capacity, "");
+            0
+        }
+        Ok(Err(error)) => {
+            write_error(error_buffer, error_capacity, &error);
+            1
+        }
+        Err(_) => {
+            write_error(error_buffer, error_capacity, "校验私钥与证书异常中止");
+            2
+        }
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn yopu_service_account_jwt(
     credential_json: *const c_char,
     output: *mut u8,
@@ -691,8 +789,263 @@ pub extern "C" fn yopu_service_account_jwt(
             1
         }
         Err(_) => {
-            write_error(error_buffer, error_capacity, "生成 Service Account JWT 异常中止");
+            write_error(
+                error_buffer,
+                error_capacity,
+                "生成 Service Account JWT 异常中止",
+            );
             2
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn install_output_requires_a_full_success_receipt() {
+        // 成功：bm 回执全行匹配，句点可选、前后可有进度行。
+        assert_eq!(
+            classify_install_output("install bundle successfully."),
+            InstallStatus::Success
+        );
+        assert_eq!(
+            classify_install_output("\r\ninstall bundle successfully\r\n"),
+            InstallStatus::Success
+        );
+        assert_eq!(
+            classify_install_output("AppMod finish\r\ninstall bundle successfully.\r\n"),
+            InstallStatus::Success
+        );
+        // 子串陷阱："unsuccessful" 含 "success"，不得判成功；卸载回执也不算安装成功。
+        assert_eq!(
+            classify_install_output("install bundle unsuccessful"),
+            InstallStatus::Unknown
+        );
+        assert_eq!(
+            classify_install_output("uninstall bundle successfully."),
+            InstallStatus::Unknown
+        );
+        // 空输出/纯进度：未知。
+        for progress_only in [
+            "",
+            "   ",
+            "AppMod finish: app.hap",
+            "Processing: 50%",
+            "\u{1}Preparing transfer",
+        ] {
+            assert_eq!(
+                classify_install_output(progress_only),
+                InstallStatus::Unknown,
+                "progress-only must be Unknown: {progress_only:?}"
+            );
+        }
+        // 显式失败，即使夹带成功行也判失败。
+        for failure in [
+            "[Fail]install failed",
+            "error: failed to install bundle. code:9568320",
+            "Failure[ MSG_INSTALL_FAILED ]",
+            "install bundle successfully.\nerror: signature mismatch",
+            "HAP not installed: device unauthorized",
+        ] {
+            assert_eq!(
+                classify_install_output(failure),
+                InstallStatus::Failed,
+                "must be Failed: {failure:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_arg_rejects_null_empty_newline_and_oversize() {
+        assert!(text_arg(std::ptr::null(), "设备地址").is_err());
+        for bad in ["", "a\nb", "a\rb"] {
+            let cstr = CString::new(bad).unwrap();
+            assert!(
+                text_arg(cstr.as_ptr(), "设备地址").is_err(),
+                "must reject {bad:?}"
+            );
+        }
+        // 内嵌 NUL 的 C 字符串在 FFI 边界上无法构造：构造本身即失败。
+        assert!(CString::new("a\0b").is_err());
+        let oversize = CString::new("x".repeat(4097)).unwrap();
+        assert!(text_arg(oversize.as_ptr(), "设备地址").is_err());
+        let ok = CString::new("192.168.1.10:8710").unwrap();
+        assert_eq!(
+            text_arg(ok.as_ptr(), "设备地址").unwrap(),
+            "192.168.1.10:8710"
+        );
+    }
+
+    #[test]
+    fn output_helpers_enforce_bounds_and_null_safety() {
+        // 缓冲区太小：返回错误而非截断。
+        let mut length = 0usize;
+        assert!(write_output(
+            std::ptr::null_mut(),
+            1,
+            &mut length as *mut usize,
+            "too long for one byte",
+        )
+        .is_err());
+        // 空指针 length_out：同样拒绝写入。
+        let mut buffer = [0u8; 64];
+        assert!(
+            write_output(buffer.as_mut_ptr(), buffer.len(), std::ptr::null_mut(), "x",).is_err()
+        );
+        // write_error 空指针/零容量：静默返回，不崩溃。
+        write_error(std::ptr::null_mut(), 64, "boom");
+        let mut errbuf = [0 as c_char; 8];
+        write_error(errbuf.as_mut_ptr(), 0, "boom");
+        // 正常路径：截断到 capacity-1 并补 NUL。
+        write_error(errbuf.as_mut_ptr(), errbuf.len(), "abcdefghi");
+        assert_eq!(errbuf[errbuf.len() - 1], 0);
+    }
+
+    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "yopu-bridge-test-{}-{}-{}",
+            std::process::id(),
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn sandbox_hap_keeps_installs_inside_the_sandbox() {
+        let root = unique_temp_dir("sandbox");
+        let outside = unique_temp_dir("outside");
+        let rooted = sandbox_root(root.to_str().unwrap()).unwrap();
+        // 灵活命名（中文空格括号长名）在沙箱内放行。
+        let spaced_name = "有谱 助手 (正式版 1).hap";
+        let inside = root.join(spaced_name);
+        std::fs::write(&inside, b"fake-hap-bytes").unwrap();
+        // canonicalize 可能解析 /var -> /private/var 等系统符号链接：按解析后路径断言。
+        assert_eq!(
+            sandbox_hap(&rooted, inside.to_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&inside)
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        );
+        // 非 .hap、缺失文件、沙箱外文件一律拒绝。
+        let not_hap = root.join("notes.txt");
+        std::fs::write(&not_hap, b"x").unwrap();
+        assert!(sandbox_hap(&rooted, not_hap.to_str().unwrap()).is_err());
+        assert!(sandbox_hap(&rooted, root.join("missing.hap").to_str().unwrap()).is_err());
+        let escaped = outside.join("evil.hap");
+        std::fs::write(&escaped, b"x").unwrap();
+        assert!(sandbox_hap(&rooted, escaped.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn endpoint_must_be_private_ipv4_with_sane_port() {
+        assert!(validate_endpoint("192.168.1.10:8710").is_ok());
+        assert!(validate_endpoint("10.0.0.5:8710").is_ok());
+        assert!(validate_endpoint("172.20.3.4:8710").is_ok());
+        for bad in [
+            "8.8.8.8:8710",
+            "127.0.0.1:8710",
+            "192.168.1.10:80",
+            "192.168.1.10",
+            "localhost:8710",
+            "192.168.1.300:8710",
+        ] {
+            assert!(validate_endpoint(bad).is_err(), "must reject {bad}");
+        }
+    }
+
+    #[test]
+    fn ffi_entry_points_reject_null_without_panicking() {
+        // 空指针/JNI 空值：返回 1，不崩溃、不抛 panic。
+        assert_eq!(
+            yopu_hdc_install(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            ),
+            1
+        );
+        assert_eq!(
+            yopu_hdc_connect(
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            ),
+            1
+        );
+        // 错误缓冲为空也不崩溃。
+        yopu_hdc_disconnect(std::ptr::null_mut(), 0);
+    }
+
+    #[test]
+    fn command_against_a_silent_peer_times_out() {
+        // 黑洞监听：接受连接但永不回话，target_command 必须超时而不是挂死。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let _ = std::io::Read::read(&mut stream, &mut [0u8; 1024]);
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                }
+            }
+        });
+        let error = target_command(
+            port,
+            &["list".to_string(), "targets".to_string()],
+            std::time::Duration::from_millis(500),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("timed out") || error.contains("超时"),
+            "timeout expected, got: {error}"
+        );
+    }
+
+    #[test]
+    fn classifier_and_disconnect_are_safe_under_threads() {
+        // 并发检查：分类器纯函数 + try_lock 断开路径在多线程下行为一致。
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                std::thread::spawn(move || {
+                    assert_eq!(
+                        classify_install_output("install bundle successfully."),
+                        InstallStatus::Success
+                    );
+                    assert_eq!(
+                        classify_install_output("error: failed to install bundle."),
+                        InstallStatus::Failed
+                    );
+                    assert_eq!(classify_install_output(""), InstallStatus::Unknown);
+                    yopu_hdc_disconnect(std::ptr::null_mut(), 0);
+                    index
+                })
+            })
+            .collect();
+        let mut seen: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..8).collect::<Vec<_>>());
     }
 }

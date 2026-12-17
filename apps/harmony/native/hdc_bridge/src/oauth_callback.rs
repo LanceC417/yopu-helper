@@ -37,7 +37,11 @@ pub fn start(port: u16, path: &str, expected_state: &str) -> Result<(), String> 
         .set_nonblocking(true)
         .map_err(|e| format!("初始化登录回调服务失败：{e}"))?;
     let state = Arc::new(Mutex::new(CallbackState {
-        expected_path: if path.is_empty() { "/".into() } else { path.to_string() },
+        expected_path: if path.is_empty() {
+            "/".into()
+        } else {
+            path.to_string()
+        },
         expected_state: expected_state.to_string(),
         pending: true,
         cancelled: false,
@@ -86,7 +90,10 @@ fn run_listener(listener: TcpListener, shared: Arc<Mutex<CallbackState>>) {
     }
 }
 
-fn handle_request(stream: &mut TcpStream, shared: &Arc<Mutex<CallbackState>>) -> Option<Result<String, String>> {
+fn handle_request(
+    stream: &mut TcpStream,
+    shared: &Arc<Mutex<CallbackState>>,
+) -> Option<Result<String, String>> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
@@ -131,7 +138,10 @@ fn handle_request(stream: &mut TcpStream, shared: &Arc<Mutex<CallbackState>>) ->
         write_response(
             stream,
             "200 OK",
-            &page("登录未完成", "华为账号授权未通过，请关闭此页面回到有谱助手查看原因。"),
+            &page(
+                "登录未完成",
+                "华为账号授权未通过，请关闭此页面回到有谱助手查看原因。",
+            ),
         );
         return Some(Err(format!("华为登录返回错误：{err}")));
     }

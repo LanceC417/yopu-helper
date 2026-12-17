@@ -694,6 +694,9 @@ mod tests {
             loop{
                 match listener.accept(){
                     Ok((mut stream,_))=>{
+                        // On macOS/BSD accept inherits O_NONBLOCK; SO_RCVTIMEO does not clear it.
+                        // Restore blocking in this test reader so a not-yet-arrived peer FIN cannot race into WouldBlock.
+                        stream.set_nonblocking(false).unwrap();
                         stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                         let mut bytes=[0;1];assert_eq!(stream.read(&mut bytes).unwrap(),0);break;
                     },

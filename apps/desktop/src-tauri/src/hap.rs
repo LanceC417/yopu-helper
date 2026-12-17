@@ -57,10 +57,11 @@ pub fn parse_hap(path: &str) -> AppResult<HapInfo> {
 
     let module_json = read_zip_entry(&mut archive, "module.json")?
         .ok_or_else(|| AppError::InvalidHap("包内缺少 module.json".into()))?;
-    let parsed: ModuleJson = serde_json::from_str(&module_json)
-        .map_err(|e| AppError::InvalidHap(format!("module.json 格式错误（{e}）")))?;
+    // 复用下方经过单元测试的解析函数，避免两处解析逻辑分叉。
+    let (bundle_name, version_name, version_code, module_name, device_types) =
+        parse_module_json(&module_json)?;
 
-    if parsed.app.bundle_name.trim().is_empty() {
+    if bundle_name.trim().is_empty() {
         return Err(AppError::InvalidHap(
             "module.json 中 bundleName 为空".into(),
         ));
@@ -68,15 +69,15 @@ pub fn parse_hap(path: &str) -> AppResult<HapInfo> {
 
     Ok(HapInfo {
         path: path.to_string(),
-        bundle_name: parsed.app.bundle_name,
-        version_name: if parsed.app.version_name.is_empty() {
+        bundle_name,
+        version_name: if version_name.is_empty() {
             "未知".to_string()
         } else {
-            parsed.app.version_name
+            version_name
         },
-        version_code: parsed.app.version_code,
-        module_name: parsed.module.name,
-        device_types: parsed.module.device_types,
+        version_code,
+        module_name,
+        device_types,
         file_size,
     })
 }

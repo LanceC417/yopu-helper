@@ -69,6 +69,21 @@ pub struct OAuthToken {
     pub refresh_token: Option<String>,
     /// 过期时间（Unix 秒）
     pub expires_at: i64,
+    /// 本地 OAuth 登录会话的不透明随机标识。普通续期保留，重新登录创建新值；
+    /// 只随 token 一起存系统钥匙串，不写普通配置、日志或材料元数据明文。
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// 为一次新的 OAuth 授权创建本地会话标识（256 bit 随机数十六进制）。
+pub fn new_oauth_session_id() -> String {
+    use rand::distributions::Alphanumeric;
+    use rand::Rng;
+    rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect()
 }
 
 /// 调试证书申请结果
@@ -82,16 +97,20 @@ pub struct DebugCert {
 #[derive(Debug, Clone)]
 pub struct DebugProfile {
     pub profile_content: Vec<u8>,
-    /// 到期时间（Unix 秒）
-    pub expires_at: i64,
+    /// 官方接口提供的实名状态；当前未获可靠来源时固定为 false（未知），提醒阈值按未确认处理。
     pub verified: bool,
 }
 
 /// 调用 Connect API 时使用的认证信息。
 #[derive(Debug, Clone)]
 pub enum ConnectAuth {
-    ServiceAccount { jwt: String },
-    OAuth { access_token: String, client_id: String },
+    ServiceAccount {
+        jwt: String,
+    },
+    OAuth {
+        access_token: String,
+        client_id: String,
+    },
 }
 
 pub fn build_http_client() -> AppResult<reqwest::Client> {
@@ -115,10 +134,6 @@ impl AgcClient {
             .build()
             .map_err(|e| AppError::Network(e.to_string()))?;
         Ok(Self { http, oauth })
-    }
-
-    pub fn http_client(&self) -> &reqwest::Client {
-        &self.http
     }
 
     pub fn authorize_url(&self) -> String {
@@ -170,12 +185,16 @@ impl AgcClient {
             )));
         }
         let parsed: TokenResponse = serde_json::from_str(&body).map_err(|e| {
-            AppError::OauthFailed(format!("token 响应解析失败（{e}）：{}", truncate(&body, 200)))
+            AppError::OauthFailed(format!(
+                "token 响应解析失败（{e}）：{}",
+                truncate(&body, 200)
+            ))
         })?;
         Ok(OAuthToken {
             access_token: parsed.access_token,
             refresh_token: parsed.refresh_token,
             expires_at: now_unix() + parsed.expires_in.unwrap_or(3600),
+            session_id: Some(new_oauth_session_id()),
         })
     }
 
@@ -207,9 +226,9 @@ impl AgcClient {
             ("refresh_token", refresh_token.to_string()),
         ]);
         let mut token = self.post_token_form(form).await.map_err(|e| match e {
-            AppError::OauthFailed(detail) => AppError::OauthFailed(format!(
-                "登录续期失败，请重新登录（{detail}）"
-            )),
+            AppError::OauthFailed(detail) => {
+                AppError::OauthFailed(format!("登录续期失败，请重新登录（{detail}）"))
+            }
             other => other,
         })?;
         if token
@@ -229,20 +248,21 @@ pub struct ConnectClient {
     http: reqwest::Client,
     base_url: String,
     auth: ConnectAuth,
-    pub app_id: Option<String>,
 }
 
 impl ConnectClient {
-    pub fn new(http: reqwest::Client, auth: ConnectAuth, app_id: Option<String>) -> Self {
+    // 注意：AGC 应用 ID（appId）不在此集中保存，各请求方法按次接收并校验
+    // （见 request_debug_profile 与 commands::require_app_id），避免“看似已配置
+    // 实则未使用”的陈旧字段。
+    pub fn new(http: reqwest::Client, auth: ConnectAuth) -> Self {
         Self {
             http,
             base_url: AGC_BASE_URL.to_string(),
             auth,
-            app_id,
         }
     }
 
-    fn apply_auth(&self, mut req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth {
             ConnectAuth::ServiceAccount { jwt } => req.bearer_auth(jwt),
             ConnectAuth::OAuth {
@@ -338,9 +358,7 @@ impl ConnectClient {
         let target = udid.trim();
         let mut from = 0usize;
         for _ in 0..20 {
-            let path = format!(
-                "/publish/v2/device/list?fromRecCount={from}&maxReqCount=100"
-            );
+            let path = format!("/publish/v2/device/list?fromRecCount={from}&maxReqCount=100");
             let value = self.send(reqwest::Method::GET, &path, None).await?;
             let list = value
                 .get("deviceList")
@@ -431,14 +449,10 @@ impl ConnectClient {
             .and_then(Value::as_str)
             .unwrap_or("");
         let profile_content = self.download(download_url, "调试 Profile").await?;
-        let expires_at = info
-            .get("expireTime")
-            .and_then(value_to_unix_seconds)
-            .or_else(|| crate::sign::profile_expiry(&profile_content))
-            .unwrap_or_else(|| now_unix() + fallback_profile_valid_days(false) * 86_400);
+        // 到期时间只以实际下载的 Profile（强 CMS 解析）为准，不在这里猜测；
+        // 解析/过期校验由 finish_online_candidate 在提交候选版本前完成。
         Ok(DebugProfile {
             profile_content,
-            expires_at,
             verified: false,
         })
     }
@@ -517,22 +531,6 @@ fn value_to_id(value: &Value) -> Option<String> {
     }
 }
 
-fn value_to_unix_seconds(value: &Value) -> Option<i64> {
-    match value {
-        Value::Number(n) => n.as_i64().map(normalize_unix),
-        Value::String(s) => s.trim().parse::<i64>().ok().map(normalize_unix),
-        _ => None,
-    }
-}
-
-fn normalize_unix(raw: i64) -> i64 {
-    if raw > 10_000_000_000 {
-        raw / 1000
-    } else {
-        raw
-    }
-}
-
 fn maybe_number(input: &str) -> Value {
     let trimmed = input.trim();
     if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
@@ -549,11 +547,6 @@ pub fn normalize_csr_pem(csr_pem: &str) -> String {
         .trim()
         .replace("BEGIN CERTIFICATE REQUEST", "BEGIN NEW CERTIFICATE REQUEST")
         .replace("END CERTIFICATE REQUEST", "END NEW CERTIFICATE REQUEST")
-}
-
-/// 接口未返回 expireTime 时的保守回退天数。
-pub fn fallback_profile_valid_days(_verified: bool) -> i64 {
-    14
 }
 
 pub fn now_unix() -> i64 {
@@ -576,7 +569,7 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
@@ -588,12 +581,6 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn profile_days_fallback_is_conservative() {
-        assert_eq!(fallback_profile_valid_days(true), 14);
-        assert_eq!(fallback_profile_valid_days(false), 14);
-    }
 
     #[test]
     fn url_encode_works() {
@@ -672,8 +659,7 @@ mod tests {
         let client = AgcClient::new(plain).unwrap();
         let form = client.token_form(vec![("grant_type", "refresh_token".into())]);
         assert!(!form.contains("client_secret"));
-        let with_secret =
-            OAuthConfig::new_with_secret("cid", None, Some("shh".into())).unwrap();
+        let with_secret = OAuthConfig::new_with_secret("cid", None, Some("shh".into())).unwrap();
         let client = AgcClient::new(with_secret).unwrap();
         let form = client.token_form(vec![("grant_type", "refresh_token".into())]);
         assert!(form.contains("client_secret=shh"));

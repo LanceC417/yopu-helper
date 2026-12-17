@@ -26,20 +26,11 @@ macOS / Windows 端把 hdc 作为子进程调用：
 
 ## Android
 
-### 当前实现
-
-Android 端采用与 HarmonyOS 端相同的 **进程内 Rust hdc 主机 + JNI 桥接**，不打包或执行外部 hdc 可执行文件：
-
 - 复用 `apps/harmony/native/hdc_transport`（MIT 改编）与 `apps/harmony/native/hdc_bridge` 的校验/命令逻辑；
 - `apps/android/app/src/main/cpp/CMakeLists.txt` 调用 Cargo 交叉编译 `aarch64-linux-android` 静态库，并由 `hdc/jni_bridge.cpp` 导出 hdc、签名与凭据解析 JNI 方法；
 - Gradle `externalNativeBuild` 自动构建并打包 `libyopu_hdc.so`（arm64-v8a）；Kotlin 侧 `NativeHdcClient` 通过 `System.loadLibrary("yopu_hdc")` 调用；
 - 与 HarmonyOS 端一致：回环端口 `127.0.0.1:38710`，RSA 主机密钥存放在应用沙箱，只接受局域网私有 IPv4（10/8、172.16/12、192.168/16）、端口 1024–65535，HAP 必须位于 `filesDir` 沙箱内（`filesDir/hap`）；
 - 连接先 `tconn` 再读取 `const.product.model` 并识别未授权提示；安装执行 `-t <target> install -r <hap>`，检查 `[Fail]` / `[ERROR]` 等失败标记。
-
-### 备选方案（未采用）
-
-- 交叉编译官方 hdc 主机并从 `nativeLibraryDir` 执行：需要自行处理 libuv/OpenSSL/lz4/securec 与 daemon 生命周期，且执行权限依赖未文档化约定，风险高于进程内库。
-- 纯 Kotlin 重写协议：主机侧帧、鉴权、通道与安装状态机工作量大，且现有参考实现多为设备端 daemon，不能直接复制。
 
 ## HarmonyOS
 
@@ -54,24 +45,6 @@ Android 端采用与 HarmonyOS 端相同的 **进程内 Rust hdc 主机 + JNI �
 
 因此桌面端“子进程 + stdio”的架构不能直接移植到手机。
 
-### 首选路线：NAPI + Rust hdc 主机
-
-已经有可运行的开源先例：QSStore（MIT）把 MIT 许可的 `muka_rust_hdc`（固定提交 `4a2d9c42`）适配为 HarmonyOS NAPI 原生库，在应用进程内启动 TCP 主机（如 `127.0.0.1:38710`），主机密钥保存在应用沙箱，暴露连接、UDID、安装等窄接口。AMCL（GPL-3.0）也使用同一客户端核心。
-
-落地要点：
-
-- 用 HarmonyOS NDK / CMake 把 Rust 核心编译为 staticlib，再链接进 NAPI 模块；
-- 保留 MIT 许可证与上游版权声明；
-- ArkTS 侧通过 async NAPI 调用 `connect(ip, port)`、`install(sandboxHapPath)`、`disconnect`；
-- 安装前先把 HAP 复制到应用沙箱；
-- 目标设备通常会弹出“允许/始终允许”授权框，需要等待用户确认；
-- 目标设备的无线调试 daemon 通常一次只服务一个主机，安装完成后应释放连接；
-- 长耗时安装在真机退到后台时可能需要 continuous task（`DATA_TRANSFER`），届时补 `KEEP_BACKGROUND_RUNNING` 权限与 `backgroundModes`。
-
-### 备选路线：纯 ArkTS 协议客户端
-
-API 26 已提供 `socket.TCPSocket` 与 `cryptoFramework` 的 RSA-3072 / PSS / SHA-512 能力，协议层可以纯 ArkTS 实现。但目前没有发现可参考的 ArkTS 主机实现，全部状态机都要新写，大文件传输性能也未验证，因此不作为第一版路线。
-
 ### 当前实现
 
 `apps/harmony` 已接入进程内原生 hdc 主机，不再依赖外部可执行文件：
@@ -80,8 +53,7 @@ API 26 已提供 `socket.TCPSocket` 与 `cryptoFramework` 的 RSA-3072 / PSS / S
 - `apps/harmony/native/hdc_bridge/`：Rust staticlib，暴露 hdc 连接 / 安装 / 断开的窄 FFI，以及移动端共享的签名核心、PKCS#12 解析、Profile 有效期解析与 Service Account PS256 JWT FFI；
 - `apps/harmony/entry/src/main/cpp/`：CMake 构建 `libyopu_hdc.so`（链入 Rust staticlib），通过 NAPI 异步 worker 暴露 `connectHdc` / `installHap` / `disconnectHdc` 及签名 / 凭据解析接口；
 - `apps/harmony/entry/src/main/ets/hdc/HdcTransport.ets`：ArkTS 侧封装，沙箱根目录为 `filesDir`，主机的 RSA 密钥落盘在应用沙箱；进程内主机监听 `127.0.0.1:38710`（占用时自动回退空闲端口）；
-- `apps/harmony/entry/src/main/ets/hap/HapStore.ets`：先把选中的 HAP 复制到 `filesDir/hap/`，再进行校验与安装；
-- `apps/harmony/entry/src/main/module.json5` 已启用 `ohos.arkui.UIMaterial.state`；界面使用 `Navigation` 标题栏 `GRADUAL_BLUR` 与 `HdsTabs` 悬浮 Dock 两套 API 26 沉浸光感写法。
+- `apps/harmony/entry/src/main/ets/hap/HapStore.ets`：先把选中的 HAP 复制到 `filesDir/hap/`，再进行校验与安装。
 
 安全约束：Rust 桥接只接受私有 IPv4（10/8、172.16/12、192.168/16）与 1024–65535 端口；HAP 必须位于应用沙箱内且扩展名为 `.hap`；安装命令超时 300 秒；所有命令串行执行，异常与 panic 转成错误返回 ArkTS，不向界面伪造成功。
 
@@ -104,8 +76,4 @@ API 26 已提供 `socket.TCPSocket` 与 `cryptoFramework` 的 RSA-3072 / PSS / S
 - 长耗时安装应放在前台服务或等价机制中，避免应用退到后台被系统杀死。
 - hdc 采用 Apache-2.0；如内置或修改其代码，发布时需附带对应源代码、许可证与构建说明。
 
-## 验证状态
-
-- HarmonyOS：HAP 已在本机用 DevEco 26.0.1 构建、签名并安装到 HarmonyOS 真机；已验证启动页、沉浸光感与渐变模糊、设置页、滚动布局与原生 hdc 校验/连接失败路径（`libyopu_hdc.so` 正常加载并被调用）。尚未用第二台目标鸿蒙设备完成真实授权与 HAP 安装，这是下一步需要借设备验证的里程碑。
-- Android：debug APK 已在本机构建通过，包内已包含 `lib/arm64-v8a/libyopu_hdc.so` 并导出 JNI 符号；JVM 单元测试与 lint 通过。尚未在真实 Android 16 设备上验证运行时加载与连接/安装路径。
-- 端到端安装（目标设备授权弹窗 + 大文件传输 + `bm install` 结果）仍待第二台目标设备验证。
+双机测试需覆盖首次授权、大文件传输以及目标设备的 `bm install` 结果，进度见[路线图](../ROADMAP.md)。

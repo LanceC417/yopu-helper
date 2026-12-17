@@ -7,11 +7,11 @@
   "author": "yopu-helper contributors",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LanceC417/youpu-helper.git"
+    "url": "git+https://github.com/LanceC417/yopu-helper.git"
   },
-  "homepage": "https://github.com/LanceC417/youpu-helper#readme",
+  "homepage": "https://github.com/LanceC417/yopu-helper#readme",
   "bugs": {
-    "url": "https://github.com/LanceC417/youpu-helper/issues"
+    "url": "https://github.com/LanceC417/yopu-helper/issues"
   },
   "keywords": [
     "harmonyos",

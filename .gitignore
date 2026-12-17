@@ -18,6 +18,8 @@ dist/
 
 # Android
 apps/android/.gradle/
+.gradle-home/
+apps/android/.gradle-home/
 apps/android/local.properties
 captures/
 *.apk

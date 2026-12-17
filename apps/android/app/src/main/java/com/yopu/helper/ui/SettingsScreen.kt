@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,14 +30,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +57,8 @@ import com.yopu.helper.service.AUTH_MODE_SERVICE_ACCOUNT
 import com.yopu.helper.service.AuthService
 import com.yopu.helper.service.PollOutcome
 import com.yopu.helper.service.SigningService
+import com.yopu.helper.service.SOURCE_IMPORTED
+import com.yopu.helper.service.SOURCE_ONLINE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -61,6 +68,37 @@ import java.time.Instant
 
 private data class SelectedFile(val file: File, val displayName: String)
 
+private fun deleteQuietly(file: File?) {
+    if (file == null) return
+    runCatching {
+        if (file.isFile) file.delete()
+        file.parentFile?.takeIf { it.name == "tmp-picks" }?.let { dir ->
+            if (dir.isDirectory && (dir.list()?.isEmpty() != false)) dir.delete()
+        }
+    }
+}
+
+/** Service Account JSON 只读入内存，不落普通文件；限制大小避免异常选择耗尽内存。 */
+private fun readCredentialInMemory(context: Context, uri: Uri): String {
+    val limit = 256 * 1024
+    val stream = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取选择的文件。")
+    stream.use { input ->
+        val reader = java.io.InputStreamReader(input, Charsets.UTF_8)
+        val out = StringBuilder()
+        val buffer = CharArray(4096)
+        while (true) {
+            val count = reader.read(buffer)
+            if (count < 0) break
+            if (out.length + count > limit) throw IllegalStateException("所选凭据文件过大。")
+            out.append(buffer, 0, count)
+        }
+        val text = out.toString()
+        if (text.isBlank()) throw IllegalStateException("选择的文件为空。")
+        return text
+    }
+}
+
+/** 选择器结果复制到临时私有目录（tmp-picks/唯一名），与签名生效目录隔离；用完按全路径删除。 */
 private fun copySelected(context: Context, uri: Uri, dirName: String, forcedName: String): SelectedFile {
     val resolver = context.contentResolver
     val displayName = resolver.query(
@@ -71,10 +109,17 @@ private fun copySelected(context: Context, uri: Uri, dirName: String, forcedName
         null,
     )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
     val dir = File(context.filesDir, dirName).apply { mkdirs() }
-    val target = File(dir, forcedName)
-    resolver.openInputStream(uri)?.use { input ->
-        target.outputStream().use { output -> input.copyTo(output, 128 * 1024) }
-    } ?: throw IllegalStateException("无法读取选择的文件。")
+    val safeBase = File(forcedName).name.ifEmpty { "picked" }
+    val target = File(dir, "${System.nanoTime()}-$safeBase")
+    try {
+        resolver.openInputStream(uri)?.use { input ->
+            target.outputStream().use { output -> input.copyTo(output, 128 * 1024) }
+        } ?: throw IllegalStateException("无法读取选择的文件。")
+        if (!target.isFile || target.length() <= 0L) throw IllegalStateException("选择的文件为空。")
+    } catch (e: Exception) {
+        runCatching { if (target.exists()) target.delete() }
+        throw e
+    }
     return SelectedFile(target, displayName ?: forcedName)
 }
 
@@ -105,11 +150,12 @@ fun SettingsScreen(
     var saKeyId by remember { mutableStateOf(auth.getServiceAccountKeyId()) }
     var saSubAccount by remember { mutableStateOf(auth.getServiceAccountSubAccount()) }
     var appId by remember { mutableStateOf(auth.getAppId()) }
-    var saJsonPath by remember { mutableStateOf<String?>(null) }
+    // 仅保存在进程内存；离开设置、导入成功或配置销毁时不保留任何磁盘副本。
+    var saJsonText by remember { mutableStateOf<String?>(null) }
     var saJsonName by remember { mutableStateOf("") }
-    var profileExpiresAt by remember {
-        mutableStateOf(auth.getMeta("signing_profile_expires_at", "0").toLongOrNull() ?: 0L)
-    }
+    // 走服务的实际生效来源，不直接信任可能尚未迁移/校准的共享展示键。
+    var profileExpiresAt by remember { mutableStateOf(signing.profileExpiresAt()) }
+    var importedProfileExpiresAt by remember { mutableLongStateOf(signing.importedProfileExpiresAt()) }
     var accountBusy by remember { mutableStateOf(false) }
     var waitingLogin by remember { mutableStateOf(false) }
     var loginMode by remember { mutableStateOf("") }
@@ -118,6 +164,9 @@ fun SettingsScreen(
     var accountMessage by remember { mutableStateOf("") }
 
     var importedReady by remember { mutableStateOf(signing.isImportedReady()) }
+    var onlineReady by remember { mutableStateOf(signing.isOnlineReady()) }
+    var activeSource by remember { mutableStateOf(signing.activeSigningSource() ?: "") }
+    var pendingClear by remember { mutableStateOf<String?>(null) }
     var p12Path by remember { mutableStateOf<String?>(null) }
     var p12Name by remember { mutableStateOf("") }
     var p7bPath by remember { mutableStateOf<String?>(null) }
@@ -126,10 +175,34 @@ fun SettingsScreen(
     var importBusy by remember { mutableStateOf(false) }
     var importError by remember { mutableStateOf("") }
     var importMessage by remember { mutableStateOf("") }
+    val pickedPaths = rememberUpdatedState(Pair(p12Path, p7bPath))
+    DisposableEffect(Unit) {
+        onDispose {
+            // 离开设置或 Activity 重建时回收本页复制的临时选择文件。
+            val (oldP12, oldP7b) = pickedPaths.value
+            deleteQuietly(oldP12?.let { File(it) })
+            deleteQuietly(oldP7b?.let { File(it) })
+        }
+    }
+    LaunchedEffect(Unit) {
+        // 只在进入设置时回收上个进程异常退出遗留的旧临时副本；本次新选择不受影响。
+        withContext(Dispatchers.IO) {
+            val legacyDir = File(context.filesDir, "tmp-picks")
+            try {
+                legacyDir.listFiles()?.forEach { child -> if (child.isFile) deleteQuietly(child) }
+                legacyDir.delete()
+            } catch (_: SecurityException) {
+                // 清理是尽力而为；失败不影响导入，下次进入会再次尝试。
+            }
+        }
+    }
 
     fun refreshProfileMeta() {
-        profileExpiresAt = auth.getMeta("signing_profile_expires_at", "0").toLongOrNull() ?: 0L
+        profileExpiresAt = signing.profileExpiresAt()
+        importedProfileExpiresAt = signing.importedProfileExpiresAt()
         importedReady = signing.isImportedReady()
+        onlineReady = signing.isOnlineReady()
+        activeSource = signing.activeSigningSource() ?: ""
     }
 
     fun refreshAccountState() {
@@ -150,10 +223,13 @@ fun SettingsScreen(
             accountMessage = ""
             try {
                 val picked = withContext(Dispatchers.IO) {
-                    copySelected(context, uri, "imported", "service-account.json")
+                    val text = readCredentialInMemory(context, uri)
+                    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    Pair(text, name ?: "service-account.json")
                 }
-                saJsonPath = picked.file.absolutePath
-                saJsonName = picked.displayName
+                saJsonText = picked.first
+                saJsonName = picked.second
             } catch (e: Exception) {
                 accountError = e.message ?: strings.saPickFileFailed
             }
@@ -167,8 +243,9 @@ fun SettingsScreen(
             importMessage = ""
             try {
                 val picked = withContext(Dispatchers.IO) {
-                    copySelected(context, uri, "imported", "source.p12")
+                    copySelected(context, uri, "tmp-picks", "source.p12")
                 }
+                withContext(Dispatchers.IO) { deleteQuietly(p12Path?.let { File(it) }) }
                 p12Path = picked.file.absolutePath
                 p12Name = picked.displayName
             } catch (e: Exception) {
@@ -184,8 +261,9 @@ fun SettingsScreen(
             importMessage = ""
             try {
                 val picked = withContext(Dispatchers.IO) {
-                    copySelected(context, uri, "imported", "source.p7b")
+                    copySelected(context, uri, "tmp-picks", "source.p7b")
                 }
+                withContext(Dispatchers.IO) { deleteQuietly(p7bPath?.let { File(it) }) }
                 p7bPath = picked.file.absolutePath
                 p7bName = picked.displayName
             } catch (e: Exception) {
@@ -219,6 +297,67 @@ fun SettingsScreen(
     }
 
     val renewal = signing.renewalStatus()
+
+    val pending = pendingClear
+    if (pending != null) {
+        val title = when (pending) {
+            "imported" -> strings.clearImportedTitle
+            "online" -> strings.clearOnlineTitle
+            "service" -> strings.clearServiceTitle
+            else -> strings.clearSecretTitle
+        }
+        val body = when (pending) {
+            "imported" -> strings.clearImportedBody
+            "online" -> strings.clearOnlineBody
+            "service" -> strings.clearServiceBody
+            else -> strings.clearSecretBody
+        }
+        AlertDialog(
+            onDismissRequest = { pendingClear = null },
+            title = { Text(title) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingClear = null
+                    try {
+                        when (pending) {
+                            "imported" -> {
+                                importError = ""
+                                importMessage = ""
+                                signing.clearImported()
+                                refreshProfileMeta()
+                                importMessage = strings.importSigningCleared
+                            }
+                            "online" -> {
+                                accountError = ""
+                                accountMessage = ""
+                                signing.clearOnlineCache()
+                                refreshProfileMeta()
+                                accountMessage = strings.onlineCacheCleared
+                            }
+                            "service" -> {
+                                auth.clearServiceAccount()
+                                refreshProfileMeta()
+                                accountMessage = strings.configSaved
+                            }
+                            else -> {
+                                auth.saveConfig(clientId, redirectUri, "", true)
+                                clientSecret = ""
+                                refreshAccountState()
+                                accountMessage = strings.configSaved
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (pending == "imported") importError = e.message ?: strings.signInstallFailed
+                        else accountError = e.message ?: strings.signInstallFailed
+                    }
+                }) { Text(strings.confirmClear) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingClear = null }) { Text(strings.cancel) }
+            },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -327,6 +466,14 @@ fun SettingsScreen(
                     )
                 }
 
+                OutlinedButton(
+                    onClick = { pendingClear = "online" },
+                    enabled = !accountBusy && onlineReady,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(strings.clearOnlineCache, maxLines = 1)
+                }
+
                 Text(
                     strings.authModeTitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -423,16 +570,14 @@ fun SettingsScreen(
                     ) {
                         Button(
                             onClick = {
-                                val path = saJsonPath ?: return@Button
+                                val text = saJsonText ?: return@Button
                                 scope.launch {
                                     accountBusy = true
                                     accountError = ""
                                     accountMessage = ""
                                     try {
-                                        val text = withContext(Dispatchers.IO) { File(path).readText() }
                                         auth.importServiceAccount(text, appId)
-                                        withContext(Dispatchers.IO) { File(path).delete() }
-                                        saJsonPath = null
+                                        saJsonText = null
                                         saJsonName = ""
                                         refreshAccountState()
                                         accountMessage = strings.saImportDone
@@ -443,19 +588,14 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            enabled = !accountBusy && saJsonPath != null && appId.isNotBlank(),
+                            enabled = !accountBusy && saJsonText != null && appId.isNotBlank(),
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(strings.saImport, maxLines = 1)
                         }
                         if (saConfigured) {
                             OutlinedButton(
-                                onClick = {
-                                    auth.clearServiceAccount()
-                                    accountError = ""
-                                    accountMessage = strings.configSaved
-                                    refreshAccountState()
-                                },
+                                onClick = { pendingClear = "service" },
                                 enabled = !accountBusy,
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -521,18 +661,7 @@ fun SettingsScreen(
                         )
                         if (hasClientSecret) {
                             OutlinedButton(
-                                onClick = {
-                                    accountError = ""
-                                    accountMessage = ""
-                                    try {
-                                        auth.saveConfig(clientId, redirectUri, "", true)
-                                        clientSecret = ""
-                                        refreshAccountState()
-                                        accountMessage = strings.configSaved
-                                    } catch (e: Exception) {
-                                        accountError = e.message ?: strings.configMissing
-                                    }
-                                },
+                                onClick = { pendingClear = "secret" },
                                 enabled = !accountBusy,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -661,6 +790,32 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    OutlinedTextField(
+                        value = appId,
+                        onValueChange = { appId = it },
+                        label = { Text(strings.saAppIdLabel) },
+                        placeholder = { Text(strings.saAppIdPlaceholder) },
+                        singleLine = true,
+                        enabled = !accountBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            accountError = ""
+                            accountMessage = ""
+                            try {
+                                auth.saveAppId(appId)
+                                refreshAccountState()
+                                accountMessage = strings.configSaved
+                            } catch (e: Exception) {
+                                accountError = e.message ?: strings.configMissing
+                            }
+                        },
+                        enabled = !accountBusy && appId.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(strings.saveAppId, maxLines = 1)
+                    }
                 }
 
                 if (accountBusy) {
@@ -699,10 +854,11 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (importedReady) {
+                if (importedReady && importedProfileExpiresAt > 0) {
+                    // 导入卡片始终展示导入版本自己的有效期，即使当前选中的是尚无缓存的在线来源。
                     Text(
                         strings.importSigningStatus.format(
-                            Instant.ofEpochSecond(profileExpiresAt).toString().take(10),
+                            Instant.ofEpochSecond(importedProfileExpiresAt).toString().take(10),
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -770,8 +926,8 @@ fun SettingsScreen(
                             try {
                                 signing.importMaterials(p12, p12Password, p7b)
                                 withContext(Dispatchers.IO) {
-                                    File(p12).delete()
-                                    File(p7b).delete()
+                                    deleteQuietly(File(p12))
+                                    deleteQuietly(File(p7b))
                                 }
                                 p12Path = null
                                 p12Name = ""
@@ -781,6 +937,18 @@ fun SettingsScreen(
                                 refreshProfileMeta()
                                 importMessage = strings.importSigningDone
                             } catch (e: Exception) {
+                                // 失败后不保留私钥容器副本；需要重试时重新选择文件。
+                                val a = p12Path
+                                val b = p7bPath
+                                withContext(Dispatchers.IO) {
+                                    deleteQuietly(a?.let { File(it) })
+                                    deleteQuietly(b?.let { File(it) })
+                                }
+                                p12Path = null
+                                p7bPath = null
+                                p12Name = ""
+                                p7bName = ""
+                                p12Password = ""
                                 importError = e.message ?: strings.signInstallFailed
                             } finally {
                                 importBusy = false
@@ -792,14 +960,58 @@ fun SettingsScreen(
                 ) {
                     Text(strings.importSigningButton)
                 }
-                if (importedReady) {
+                if (importedReady || onlineReady) {
+                    Text(
+                        when (activeSource) {
+                            SOURCE_IMPORTED -> strings.signingSourceImportedActive
+                            SOURCE_ONLINE -> strings.signingSourceOnlineActive
+                            else -> strings.signingSourceNoneActive
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (importedReady && activeSource != SOURCE_IMPORTED) {
+                    Button(
+                        onClick = {
+                            try {
+                                signing.switchToImported()
+                                refreshProfileMeta()
+                                importError = ""
+                                importMessage = strings.sourceSwitchedImported
+                            } catch (e: Exception) {
+                                importError = e.message ?: strings.signInstallFailed
+                            }
+                        },
+                        enabled = !importBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(strings.useImportedMaterials)
+                    }
+                }
+                // 在线是下一次签名的来源选择，不要求已有旧在线缓存；首次申请保留导入材料。
+                // 申请失败后仍可再次选择导入来源回退离线。
+                if (activeSource == SOURCE_IMPORTED) {
                     OutlinedButton(
                         onClick = {
-                            importError = ""
-                            importMessage = ""
-                            signing.clearImported()
-                            refreshProfileMeta()
+                            try {
+                                signing.switchToOnline()
+                                refreshProfileMeta()
+                                importError = ""
+                                importMessage = strings.sourceSwitchedOnline
+                            } catch (e: Exception) {
+                                importError = e.message ?: strings.signInstallFailed
+                            }
                         },
+                        enabled = !importBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(strings.useOnlineMaterials)
+                    }
+                }
+                if (importedReady) {
+                    OutlinedButton(
+                        onClick = { pendingClear = "imported" },
                         enabled = !importBusy,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -849,7 +1061,7 @@ fun SettingsScreen(
                     label = strings.githubLabel,
                     hint = strings.githubHint,
                     modifier = Modifier.clickable {
-                        openExternal(context, "https://github.com/LanceC417/youpu-helper")
+                        openExternal(context, "https://github.com/LanceC417/yopu-helper")
                     },
                 )
                 HorizontalDivider()

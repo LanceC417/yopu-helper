@@ -1,18 +1,25 @@
 //! HDC host server mode.
 
 use base64::Engine;
-use hdc_protocol::config::{HdcCommand, TaskMessage, HANDSHAKE_MESSAGE, BANNER_SIZE, KEY_MAX_SIZE, ConnectType, ConnStatus, get_version, MAX_SIZE_IOBUF, AuthType, HEARTBEAT_INTERVAL, ENV_SERVER_HEARTBEAT, ENV_ENCRYPT_CHANNEL, AUTH_TYPE_SSL_TLS_PSK, FEATURE_ENCRYPT_TCP, FEATURE_HEARTBEAT, HDC_HOST_DAEMON_BUF_SEPARATOR, MessageLevel};
+use hdc_protocol::config::{
+    get_version, AuthType, ConnStatus, ConnectType, HdcCommand, MessageLevel, TaskMessage,
+    AUTH_TYPE_SSL_TLS_PSK, BANNER_SIZE, ENV_ENCRYPT_CHANNEL, ENV_SERVER_HEARTBEAT,
+    FEATURE_ENCRYPT_TCP, FEATURE_HEARTBEAT, HANDSHAKE_MESSAGE, HDC_HOST_DAEMON_BUF_SEPARATOR,
+    HEARTBEAT_INTERVAL, KEY_MAX_SIZE, MAX_SIZE_IOBUF,
+};
 use hdc_protocol::encrypt::PskCipher;
-use hdc_protocol::serializer::{concat_pack, TransferConfig, TransferPayload, HdcDeserialize, HdcSerialize, SessionHandShake};
+use hdc_protocol::serializer::{
+    concat_pack, HdcDeserialize, HdcSerialize, SessionHandShake, TransferConfig, TransferPayload,
+};
 use std::collections::HashMap;
 use std::io::{self, Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use zip::ZipArchive;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, error, info, trace, warn};
+use zip::ZipArchive;
 
 static FORWARD_LISTEN_IP: OnceLock<String> = OnceLock::new();
 
@@ -21,7 +28,10 @@ pub fn set_forward_listen_ip(ip: String) {
 }
 
 fn get_forward_listen_ip() -> &'static str {
-    FORWARD_LISTEN_IP.get().map(|s| s.as_str()).unwrap_or("127.0.0.1")
+    FORWARD_LISTEN_IP
+        .get()
+        .map(|s| s.as_str())
+        .unwrap_or("127.0.0.1")
 }
 
 // ============================================================================
@@ -69,15 +79,24 @@ impl ConnectMap {
     }
 
     pub async fn remove_session(&self, connect_key: &str, session_id: u32) {
-        let mut guard=self.inner.write().await;
-        if guard.map.get(connect_key).is_some_and(|info|info.session_id==session_id) {
+        let mut guard = self.inner.write().await;
+        if guard
+            .map
+            .get(connect_key)
+            .is_some_and(|info| info.session_id == session_id)
+        {
             guard.map.remove(connect_key);
         }
     }
 
     pub async fn connected_session(&self, connect_key: &str) -> Option<u32> {
-        self.inner.read().await.map.get(connect_key)
-            .filter(|info|info.conn_status==ConnStatus::Connected).map(|info|info.session_id)
+        self.inner
+            .read()
+            .await
+            .map
+            .get(connect_key)
+            .filter(|info| info.conn_status == ConnStatus::Connected)
+            .map(|info| info.session_id)
     }
 
     pub async fn contains_key(&self, connect_key: &str) -> bool {
@@ -152,7 +171,10 @@ impl ConnectMap {
                     &info.dev_name
                 };
                 // Official format: two tabs between key and connType
-                list.push(format!("{}\t\t{}\t{}\t{}", key, conn_type, status_str, dev_name));
+                list.push(format!(
+                    "{}\t\t{}\t{}\t{}",
+                    key, conn_type, status_str, dev_name
+                ));
             }
         }
         list
@@ -173,7 +195,10 @@ async fn resolve_connect_key(connect_map: &ConnectMap, connect_key: &str) -> io:
     if connect_key == "any" {
         // Use verbose list so entries include status; non-verbose list only returns keys.
         let list = connect_map.get_list(true).await;
-        let connected: Vec<String> = list.into_iter().filter(|s| s.contains("Connected")).collect();
+        let connected: Vec<String> = list
+            .into_iter()
+            .filter(|s| s.contains("Connected"))
+            .collect();
         if connected.is_empty() {
             Err(Error::new(ErrorKind::NotFound, "No device connected"))
         } else if connected.len() == 1 {
@@ -203,7 +228,12 @@ async fn resolve_session_id(connect_map: &ConnectMap, connect_key: &str) -> io::
     connect_map
         .get_session_id(&actual_key)
         .await
-        .ok_or_else(|| Error::new(ErrorKind::NotFound, format!("Device {actual_key} is not connected")))
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::NotFound,
+                format!("Device {actual_key} is not connected"),
+            )
+        })
 }
 
 // ============================================================================
@@ -298,13 +328,22 @@ impl TcpMap {
         }
     }
 
-    pub async fn set_session_cipher(&self, session_id: u32, cipher: hdc_protocol::encrypt::PskCipher) {
+    pub async fn set_session_cipher(
+        &self,
+        session_id: u32,
+        cipher: hdc_protocol::encrypt::PskCipher,
+    ) {
         let mut guard = self.inner.lock().await;
-        guard.session_ciphers.insert(session_id, Arc::new(tokio::sync::Mutex::new(cipher)));
+        guard
+            .session_ciphers
+            .insert(session_id, Arc::new(tokio::sync::Mutex::new(cipher)));
         info!("tcp session {session_id} encryption enabled");
     }
 
-    pub async fn get_session_cipher(&self, session_id: u32) -> Option<Arc<tokio::sync::Mutex<hdc_protocol::encrypt::PskCipher>>> {
+    pub async fn get_session_cipher(
+        &self,
+        session_id: u32,
+    ) -> Option<Arc<tokio::sync::Mutex<hdc_protocol::encrypt::PskCipher>>> {
         let guard = self.inner.lock().await;
         guard.session_ciphers.get(&session_id).cloned()
     }
@@ -321,7 +360,10 @@ impl TcpMap {
         }
     }
 
-    pub async fn take_channel_writer(&self, channel_id: u32) -> Option<tokio::net::tcp::OwnedWriteHalf> {
+    pub async fn take_channel_writer(
+        &self,
+        channel_id: u32,
+    ) -> Option<tokio::net::tcp::OwnedWriteHalf> {
         let mut guard = self.inner.lock().await;
         guard.channel_sessions.remove(&channel_id);
         guard.channel_writers.remove(&channel_id)
@@ -433,7 +475,12 @@ impl UsbMap {
 
     /// Register a response channel for a specific (session_id, channel_id).
     /// Daemon responses matching this key will be routed here instead of to TCP clients.
-    pub async fn register_response_channel(&self, session_id: u32, channel_id: u32, tx: tokio::sync::mpsc::UnboundedSender<TaskMessage>) {
+    pub async fn register_response_channel(
+        &self,
+        session_id: u32,
+        channel_id: u32,
+        tx: tokio::sync::mpsc::UnboundedSender<TaskMessage>,
+    ) {
         let mut guard = self.inner.lock().await;
         guard.response_channels.insert((session_id, channel_id), tx);
     }
@@ -445,7 +492,12 @@ impl UsbMap {
 
     /// Try to route a daemon response to a registered channel.
     /// Returns true if routed, false if no channel was registered (should go to TCP client).
-    pub async fn route_response(&self, session_id: u32, channel_id: u32, task: TaskMessage) -> bool {
+    pub async fn route_response(
+        &self,
+        session_id: u32,
+        channel_id: u32,
+        task: TaskMessage,
+    ) -> bool {
         let guard = self.inner.lock().await;
         if let Some(tx) = guard.response_channels.get(&(session_id, channel_id)) {
             let _ = tx.send(task);
@@ -493,7 +545,10 @@ async fn run_server(
     let addr: std::net::SocketAddr = crate::parser::normalize_listen_addr(addr_str)
         .parse()
         .map_err(|e| {
-            Error::new(ErrorKind::InvalidInput, format!("Invalid server address: {e}"))
+            Error::new(
+                ErrorKind::InvalidInput,
+                format!("Invalid server address: {e}"),
+            )
         })?;
     let socket = match addr {
         std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
@@ -660,10 +715,11 @@ async fn handle_client(
         let recv_str = String::from_utf8_lossy(&recv);
         info!("recv from client: {recv_str}");
 
-        // Parse the command and forward to device
-        let parsed = crate::parser::split_opt_and_cmd(
-            recv_str.split(' ').map(|s| s.trim_end_matches('\0').to_string()).collect(),
-        );
+        // Parse the command and forward to device. decode_channel_params
+        // restores parameters framed with PARAM_SEP losslessly (paths with
+        // spaces/CJK/parens survive); legacy space frames from older hosts
+        // still decode via the space fallback.
+        let parsed = crate::parser::split_opt_and_cmd(crate::parser::decode_channel_params(&recv));
 
         if let Some(cmd) = parsed.command {
             // Check for interactive shell
@@ -671,7 +727,9 @@ async fn handle_client(
                 let actual_key = match resolve_connect_key(&connect_map, &connect_key).await {
                     Ok(k) => k,
                     Err(e) => {
-                        let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                            .await;
                         break;
                     }
                 };
@@ -679,14 +737,27 @@ async fn handle_client(
                     let cm = connect_map.clone();
                     let um = usb_map.clone();
                     tokio::spawn(run_server_shell_bridge(
-                        rd, wr, cm, um, actual_key, channel_id
+                        rd, wr, cm, um, actual_key, channel_id,
                     ));
                     return Ok(());
                 }
             }
-            if let Err(e) = dispatch_task(&connect_map, &tcp_map, &usb_map, &forward_map, cmd, &connect_key, channel_id, &parsed.parameters).await {
+            if let Err(e) = dispatch_task(
+                &connect_map,
+                &tcp_map,
+                &usb_map,
+                &forward_map,
+                cmd,
+                &connect_key,
+                channel_id,
+                &parsed.parameters,
+            )
+            .await
+            {
                 error!("dispatch task failed: {e}");
-                let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                let _ = tcp_map
+                    .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                    .await;
             }
         } else {
             // DevEco Studio's DeviceMonitor sends "alive" after the handshake
@@ -695,7 +766,9 @@ async fn handle_client(
             // causing it to read the alive response instead of the device list.
             let trimmed = recv_str.trim_end_matches('\0').trim();
             if !trimmed.is_empty() && trimmed != "alive" {
-                let _ = tcp_map.send_channel_message(channel_id, b"[Fail][E001001]Unknown command\r\n").await;
+                let _ = tcp_map
+                    .send_channel_message(channel_id, b"[Fail][E001001]Unknown command\r\n")
+                    .await;
             }
             continue;
         }
@@ -762,15 +835,21 @@ async fn handle_deveco_client(
         // `track-jpid` is a continuous stream: the daemon keeps sending updates
         // until the client closes the channel. Hand the socket over to a
         // dedicated streaming handler instead of collecting a one-shot response.
-        let parsed = crate::parser::split_opt_and_cmd(
-            cmd.split(' ').map(|s| s.to_string()).collect(),
-        );
+        let parsed =
+            crate::parser::split_opt_and_cmd(cmd.split(' ').map(|s| s.to_string()).collect());
         if parsed.command == Some(HdcCommand::JdwpTrack) {
             return handle_deveco_jdwp_track(rd, wr, connect_map, usb_map, parsed.parameters).await;
         }
 
         // Execute command and send response
-        let response = execute_deveco_command(cmd, &connect_map, tcp_map.clone(), usb_map.clone(), forward_map.clone()).await;
+        let response = execute_deveco_command(
+            cmd,
+            &connect_map,
+            tcp_map.clone(),
+            usb_map.clone(),
+            forward_map.clone(),
+        )
+        .await;
         let mut resp_bytes = response.into_bytes();
         // Append newline so BufferedReader.readLine() terminates cleanly
         if !resp_bytes.is_empty() && !resp_bytes.ends_with(b"\n") {
@@ -809,7 +888,9 @@ async fn handle_deveco_jdwp_track(
 
     let channel_id = rand::random::<u32>();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     // Send JdwpTrack command to daemon. Match official host behavior: only the
     // option character ("a" or "p") is sent as the payload.
@@ -827,9 +908,13 @@ async fn handle_deveco_jdwp_track(
     };
     let data = concat_pack(&msg);
     if let Err(e) = usb_map.send_to_session(session_id, &data).await {
-        let _ = wr.write_all(format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes()).await;
+        let _ = wr
+            .write_all(format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes())
+            .await;
         let _ = wr.shutdown().await;
-        usb_map.unregister_response_channel(session_id, channel_id).await;
+        usb_map
+            .unregister_response_channel(session_id, channel_id)
+            .await;
         return Ok(());
     }
 
@@ -843,11 +928,12 @@ async fn handle_deveco_jdwp_track(
                         let _ = wr_for_daemon.shutdown().await;
                         break;
                     }
-                    let payload = if task.command == HdcCommand::KernelEcho && !task.payload.is_empty() {
-                        &task.payload[1..]
-                    } else {
-                        &task.payload[..]
-                    };
+                    let payload =
+                        if task.command == HdcCommand::KernelEcho && !task.payload.is_empty() {
+                            &task.payload[1..]
+                        } else {
+                            &task.payload[..]
+                        };
                     let packet = [&(payload.len() as u32).to_be_bytes()[..], payload].concat();
                     if wr_for_daemon.write_all(&packet).await.is_err() {
                         let _ = wr_for_daemon.shutdown().await;
@@ -874,7 +960,9 @@ async fn handle_deveco_jdwp_track(
     }
 
     let _ = daemon_reader.await;
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     Ok(())
 }
 
@@ -925,11 +1013,19 @@ async fn execute_deveco_command(
             HdcCommand::UnityExecute | HdcCommand::UnityExecuteEx => {
                 if parsed.parameters.len() == 1 {
                     // Interactive shell is not supported over the IDE socket
-                    return "[Fail]Interactive shell is not supported over IDE socket\r\n".to_string();
+                    return "[Fail]Interactive shell is not supported over IDE socket\r\n"
+                        .to_string();
                 }
                 return forward_command_to_daemon(
-                    connect_map, tcp_map, usb_map, forward_map, hdc_cmd, params, 30,
-                ).await;
+                    connect_map,
+                    tcp_map,
+                    usb_map,
+                    forward_map,
+                    hdc_cmd,
+                    params,
+                    30,
+                )
+                .await;
             }
             HdcCommand::FileInit | HdcCommand::FileRecvInit => {
                 let mut adjusted = params;
@@ -942,20 +1038,42 @@ async fn execute_deveco_command(
                     adjusted.insert(3, cwd);
                 }
                 return forward_command_to_daemon(
-                    connect_map, tcp_map, usb_map, forward_map, hdc_cmd, adjusted, 300,
-                ).await;
+                    connect_map,
+                    tcp_map,
+                    usb_map,
+                    forward_map,
+                    hdc_cmd,
+                    adjusted,
+                    300,
+                )
+                .await;
             }
-            HdcCommand::AppInit | HdcCommand::AppUninstall
-            | HdcCommand::ForwardInit | HdcCommand::ForwardRportInit
-            | HdcCommand::ForwardList | HdcCommand::ForwardRportList
-            | HdcCommand::ForwardRemove | HdcCommand::ForwardRportRemove
-            | HdcCommand::JdwpList | HdcCommand::JdwpTrack
-            | HdcCommand::UnityRunmode | HdcCommand::UnityReboot
-            | HdcCommand::UnityRemount | HdcCommand::UnityRootrun
-            | HdcCommand::UnityHilog | HdcCommand::UnityBugreportInit => {
+            HdcCommand::AppInit
+            | HdcCommand::AppUninstall
+            | HdcCommand::ForwardInit
+            | HdcCommand::ForwardRportInit
+            | HdcCommand::ForwardList
+            | HdcCommand::ForwardRportList
+            | HdcCommand::ForwardRemove
+            | HdcCommand::ForwardRportRemove
+            | HdcCommand::JdwpList
+            | HdcCommand::JdwpTrack
+            | HdcCommand::UnityRunmode
+            | HdcCommand::UnityReboot
+            | HdcCommand::UnityRemount
+            | HdcCommand::UnityRootrun
+            | HdcCommand::UnityHilog
+            | HdcCommand::UnityBugreportInit => {
                 return forward_command_to_daemon(
-                    connect_map, tcp_map, usb_map, forward_map, hdc_cmd, params, 60,
-                ).await;
+                    connect_map,
+                    tcp_map,
+                    usb_map,
+                    forward_map,
+                    hdc_cmd,
+                    params,
+                    60,
+                )
+                .await;
             }
             _ => {}
         }
@@ -1013,7 +1131,17 @@ async fn forward_command_to_daemon(
     let um = usb_map.clone();
     let fm = forward_map.clone();
     let dispatch_handle = tokio::spawn(async move {
-        let _ = dispatch_task(&cm, &tm, &um, &fm, command, &connect_key, channel_id, &params).await;
+        let _ = dispatch_task(
+            &cm,
+            &tm,
+            &um,
+            &fm,
+            command,
+            &connect_key,
+            channel_id,
+            &params,
+        )
+        .await;
         // Do NOT forcibly close the channel here. Commands that end locally
         // (e.g. list targets) already call maybe_end_channel. Commands that
         // forward to the daemon (e.g. shell) rely on the daemon's
@@ -1087,7 +1215,10 @@ async fn read_loopback_messages(
         }
         let len = u32::from_be_bytes(len_buf) as usize;
         if len > 16 * 1024 * 1024 {
-            return Err(Error::new(ErrorKind::InvalidData, "loopback message too large"));
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "loopback message too large",
+            ));
         }
         // Read payload
         let mut payload = vec![0u8; len];
@@ -1115,7 +1246,9 @@ async fn collect_daemon_response_then_close(
     channel_id: u32,
 ) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let idle = tokio::time::Duration::from_secs(2);
     loop {
@@ -1125,13 +1258,17 @@ async fn collect_daemon_response_then_close(
                     break;
                 }
                 let text = String::from_utf8_lossy(&task.payload);
-                let _ = tcp_map.send_channel_message(channel_id, text.as_bytes()).await;
+                let _ = tcp_map
+                    .send_channel_message(channel_id, text.as_bytes())
+                    .await;
             }
             Ok(None) | Err(_) => break,
         }
     }
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     maybe_end_channel(tcp_map, channel_id).await;
 }
 
@@ -1165,7 +1302,9 @@ async fn forward_simple_command(
     let channel_id = rand::random::<u32>();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
 
-    usb_map.register_response_channel(session_id, channel_id, tx.clone()).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx.clone())
+        .await;
 
     let task = TaskMessage {
         channel_id,
@@ -1181,7 +1320,9 @@ async fn forward_simple_command(
     };
 
     if let Err(e) = send_result {
-        usb_map.unregister_response_channel(session_id, channel_id).await;
+        usb_map
+            .unregister_response_channel(session_id, channel_id)
+            .await;
         return format!("[Fail]Failed to send command to device: {e}\r\n");
     }
 
@@ -1209,7 +1350,9 @@ async fn forward_simple_command(
         }
     }
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     output
 }
 
@@ -1226,14 +1369,20 @@ fn unpack_channel_handshake(recv: &[u8]) -> io::Result<String> {
     let msg = std::str::from_utf8(&recv[..HANDSHAKE_MESSAGE.len()])
         .map_err(|_| Error::new(ErrorKind::InvalidData, "not utf-8 chars"))?;
     if msg != HANDSHAKE_MESSAGE {
-        return Err(Error::new(ErrorKind::InvalidData, "Recv server-hello failed"));
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "Recv server-hello failed",
+        ));
     }
     let key_buf = &recv[BANNER_SIZE..];
     // DevEco Studio's 48-byte header has zero padding between the banner and the
     // serial number, so skip leading zeros before looking for the key.
     let start = key_buf.iter().position(|&c| c != 0).unwrap_or(0);
     let trimmed = &key_buf[start..];
-    let pos = trimmed.iter().position(|&c| c == 0).unwrap_or(trimmed.len());
+    let pos = trimmed
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(trimmed.len());
     String::from_utf8(trimmed[..pos].to_vec())
         .map_err(|_| Error::new(ErrorKind::InvalidData, "unpack connect key failed"))
 }
@@ -1295,7 +1444,10 @@ async fn dispatch_task(
     channel_id: u32,
     params: &[String],
 ) -> io::Result<()> {
-    info!("dispatch_task: cmd={:?}, connect_key='{connect_key}', params={:?}", cmd, params);
+    info!(
+        "dispatch_task: cmd={:?}, connect_key='{connect_key}', params={:?}",
+        cmd, params
+    );
     match cmd {
         HdcCommand::KernelTargetList => {
             let is_full = params.iter().any(|p| p == "v" || p == "-v");
@@ -1305,7 +1457,9 @@ async fn dispatch_task(
             } else {
                 list.join("\n")
             };
-            tcp_map.send_channel_message(channel_id, (msg + "\r\n").as_bytes()).await?;
+            tcp_map
+                .send_channel_message(channel_id, (msg + "\r\n").as_bytes())
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::KernelTargetDiscover => {
@@ -1317,13 +1471,18 @@ async fn dispatch_task(
                             continue;
                         }
                         count += 1;
-                        connect_map.put(addr, DaemonInfo {
-                            session_id: 0,
-                            conn_type: ConnectType::Tcp,
-                            conn_status: ConnStatus::Ready,
-                            dev_name: String::new(),
-                            version: String::new(),
-                        }).await;
+                        connect_map
+                            .put(
+                                addr,
+                                DaemonInfo {
+                                    session_id: 0,
+                                    conn_type: ConnectType::Tcp,
+                                    conn_status: ConnStatus::Ready,
+                                    dev_name: String::new(),
+                                    version: String::new(),
+                                },
+                            )
+                            .await;
                     }
                 }
                 Err(e) => {
@@ -1331,7 +1490,9 @@ async fn dispatch_task(
                 }
             }
             let msg = format!("Broadcast find daemon, total:{count}\r\n");
-            tcp_map.send_channel_message(channel_id, msg.as_bytes()).await?;
+            tcp_map
+                .send_channel_message(channel_id, msg.as_bytes())
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::KernelCheckDevice => {
@@ -1343,7 +1504,9 @@ async fn dispatch_task(
             let actual_key = match resolve_connect_key(connect_map, key).await {
                 Ok(k) => k,
                 Err(e) => {
-                    tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await?;
+                    tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await?;
                     maybe_end_channel(tcp_map, channel_id).await;
                     return Ok(());
                 }
@@ -1353,22 +1516,33 @@ async fn dispatch_task(
             } else {
                 format!("[Fail]Device {} is not connected\r\n", actual_key)
             };
-            tcp_map.send_channel_message(channel_id, status.as_bytes()).await?;
+            tcp_map
+                .send_channel_message(channel_id, status.as_bytes())
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::KernelTargetConnect => {
             if params.len() < 2 {
-                tcp_map.send_channel_message(channel_id, b"[Fail]Missing connect address\r\n").await?;
+                tcp_map
+                    .send_channel_message(channel_id, b"[Fail]Missing connect address\r\n")
+                    .await?;
                 maybe_end_channel(tcp_map, channel_id).await;
                 return Ok(());
             }
             let addr = params[1].clone();
             match start_tcp_daemon_session(&addr, connect_map, tcp_map, usb_map, channel_id).await {
                 Ok(_) => {
-                    tcp_map.send_channel_message(channel_id, b"Connect OK\r\n").await?;
+                    tcp_map
+                        .send_channel_message(channel_id, b"Connect OK\r\n")
+                        .await?;
                 }
                 Err(e) => {
-                    tcp_map.send_channel_message(channel_id, format!("[Fail]Connect to daemon failed: {e}\r\n").as_bytes()).await?;
+                    tcp_map
+                        .send_channel_message(
+                            channel_id,
+                            format!("[Fail]Connect to daemon failed: {e}\r\n").as_bytes(),
+                        )
+                        .await?;
                 }
             }
             maybe_end_channel(tcp_map, channel_id).await;
@@ -1377,12 +1551,15 @@ async fn dispatch_task(
             let payload = [
                 &(HdcCommand::KernelCheckServer as u16).to_le_bytes()[..],
                 get_version().as_bytes(),
-            ].concat();
+            ]
+            .concat();
             tcp_map.send_channel_message(channel_id, &payload).await?;
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::ClientVersion => {
-            tcp_map.send_channel_message(channel_id, get_version().as_bytes()).await?;
+            tcp_map
+                .send_channel_message(channel_id, get_version().as_bytes())
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::KernelEnableKeepalive => {
@@ -1395,11 +1572,15 @@ async fn dispatch_task(
             loop {
                 let list = connect_map.get_list(false).await;
                 if list.is_empty() {
-                    tcp_map.send_channel_message(channel_id, b"[Fail]No any connected target\r\n").await?;
+                    tcp_map
+                        .send_channel_message(channel_id, b"[Fail]No any connected target\r\n")
+                        .await?;
                     tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
                 } else {
                     let msg = format!("Wait for connected target {}\r\n", list[0]);
-                    tcp_map.send_channel_message(channel_id, msg.as_bytes()).await?;
+                    tcp_map
+                        .send_channel_message(channel_id, msg.as_bytes())
+                        .await?;
                     break;
                 }
             }
@@ -1414,7 +1595,9 @@ async fn dispatch_task(
             let actual_key = match resolve_connect_key(connect_map, key).await {
                 Ok(k) => k,
                 Err(e) => {
-                    tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await?;
+                    tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await?;
                     maybe_end_channel(tcp_map, channel_id).await;
                     return Ok(());
                 }
@@ -1423,127 +1606,206 @@ async fn dispatch_task(
                 let _ = tcp_map.end_session(session_id).await;
                 connect_map.remove(&actual_key).await;
                 let msg = format!("Reconnecting {} ...\r\n", actual_key);
-                tcp_map.send_channel_message(channel_id, msg.as_bytes()).await?;
+                tcp_map
+                    .send_channel_message(channel_id, msg.as_bytes())
+                    .await?;
             } else {
-                tcp_map.send_channel_message(channel_id, format!("[Fail]Device {} is not connected\r\n", actual_key).as_bytes()).await?;
+                tcp_map
+                    .send_channel_message(
+                        channel_id,
+                        format!("[Fail]Device {} is not connected\r\n", actual_key).as_bytes(),
+                    )
+                    .await?;
             }
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::SpawnSub => {
             if params.get(0).map(|s| s.as_str()) == Some("killall-sub") {
-                tcp_map.send_channel_message(channel_id, b"Kill all subserver processes (not fully implemented)\r\n").await?;
+                tcp_map
+                    .send_channel_message(
+                        channel_id,
+                        b"Kill all subserver processes (not fully implemented)\r\n",
+                    )
+                    .await?;
             } else {
-                tcp_map.send_channel_message(channel_id, b"Spawn subserver (not fully implemented)\r\n").await?;
+                tcp_map
+                    .send_channel_message(
+                        channel_id,
+                        b"Spawn subserver (not fully implemented)\r\n",
+                    )
+                    .await?;
             }
             maybe_end_channel(tcp_map, channel_id).await;
         }
         HdcCommand::FileInit => {
-            debug!("FileInit: connect_key={}, channel_id={}, params={:?}", connect_key, channel_id, params);
+            debug!(
+                "FileInit: connect_key={}, channel_id={}, params={:?}",
+                connect_key, channel_id, params
+            );
             match resolve_connect_key(connect_map, connect_key).await {
                 Ok(actual_key) => {
                     debug!("FileInit: resolved connect_key={}", actual_key);
                     if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
                         debug!("FileInit: session_id={}", session_id);
-                        if let Err(e) = handle_server_file_send(tcp_map, usb_map, session_id, channel_id, params).await {
+                        if let Err(e) = handle_server_file_send(
+                            tcp_map, usb_map, session_id, channel_id, params,
+                        )
+                        .await
+                        {
                             warn!("FileInit: handle_server_file_send failed: {}", e);
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                            let _ = tcp_map
+                                .send_channel_message(
+                                    channel_id,
+                                    format!("[Fail]{e}\r\n").as_bytes(),
+                                )
+                                .await;
                             maybe_end_channel(tcp_map, channel_id).await;
                         }
                     } else {
                         warn!("FileInit: session not found for key={}", actual_key);
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
                 }
                 Err(e) => {
                     warn!("FileInit: resolve_connect_key failed: {}", e);
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
         }
-        HdcCommand::FileRecvInit => {
-            match resolve_connect_key(connect_map, connect_key).await {
-                Ok(actual_key) => {
-                    if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
-                        if let Err(e) = handle_server_file_recv(tcp_map, usb_map, session_id, channel_id, params).await {
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
-                            maybe_end_channel(tcp_map, channel_id).await;
-                        }
-                    } else {
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+        HdcCommand::FileRecvInit => match resolve_connect_key(connect_map, connect_key).await {
+            Ok(actual_key) => {
+                if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
+                    if let Err(e) =
+                        handle_server_file_recv(tcp_map, usb_map, session_id, channel_id, params)
+                            .await
+                    {
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
-                }
-                Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                } else {
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
-        }
-        HdcCommand::AppInit => {
-            match resolve_connect_key(connect_map, connect_key).await {
-                Ok(actual_key) => {
-                    if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
-                        if let Err(e) = handle_server_app_install(tcp_map, usb_map, session_id, channel_id, params).await {
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
-                            maybe_end_channel(tcp_map, channel_id).await;
-                        }
-                    } else {
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+            Err(e) => {
+                let _ = tcp_map
+                    .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                    .await;
+                maybe_end_channel(tcp_map, channel_id).await;
+            }
+        },
+        HdcCommand::AppInit => match resolve_connect_key(connect_map, connect_key).await {
+            Ok(actual_key) => {
+                if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
+                    if let Err(e) =
+                        handle_server_app_install(tcp_map, usb_map, session_id, channel_id, params)
+                            .await
+                    {
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
-                }
-                Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                } else {
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
-        }
-        HdcCommand::ForwardInit => {
-            match resolve_connect_key(connect_map, connect_key).await {
-                Ok(actual_key) => {
-                    if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
-                        if let Err(e) = handle_server_forward(tcp_map, usb_map, forward_map, &actual_key, session_id, channel_id, params).await {
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
-                            maybe_end_channel(tcp_map, channel_id).await;
-                        }
-                    } else {
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+            Err(e) => {
+                let _ = tcp_map
+                    .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                    .await;
+                maybe_end_channel(tcp_map, channel_id).await;
+            }
+        },
+        HdcCommand::ForwardInit => match resolve_connect_key(connect_map, connect_key).await {
+            Ok(actual_key) => {
+                if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
+                    if let Err(e) = handle_server_forward(
+                        tcp_map,
+                        usb_map,
+                        forward_map,
+                        &actual_key,
+                        session_id,
+                        channel_id,
+                        params,
+                    )
+                    .await
+                    {
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
-                }
-                Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                } else {
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
-        }
-        HdcCommand::ForwardRportInit => {
-            match resolve_connect_key(connect_map, connect_key).await {
-                Ok(actual_key) => {
-                    if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
-                        if let Err(e) = handle_server_rport(tcp_map, usb_map, forward_map, &actual_key, session_id, channel_id, params).await {
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
-                            maybe_end_channel(tcp_map, channel_id).await;
-                        }
-                    } else {
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+            Err(e) => {
+                let _ = tcp_map
+                    .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                    .await;
+                maybe_end_channel(tcp_map, channel_id).await;
+            }
+        },
+        HdcCommand::ForwardRportInit => match resolve_connect_key(connect_map, connect_key).await {
+            Ok(actual_key) => {
+                if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
+                    if let Err(e) = handle_server_rport(
+                        tcp_map,
+                        usb_map,
+                        forward_map,
+                        &actual_key,
+                        session_id,
+                        channel_id,
+                        params,
+                    )
+                    .await
+                    {
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
-                }
-                Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                } else {
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
-        }
+            Err(e) => {
+                let _ = tcp_map
+                    .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                    .await;
+                maybe_end_channel(tcp_map, channel_id).await;
+            }
+        },
         HdcCommand::ForwardList | HdcCommand::ForwardRportList => {
             let list = build_forward_list(forward_map, connect_key).await;
             if list.is_empty() {
-                let _ = tcp_map.send_channel_message(channel_id, b"[Empty]\r\n").await;
+                let _ = tcp_map
+                    .send_channel_message(channel_id, b"[Empty]\r\n")
+                    .await;
             } else {
-                let _ = tcp_map.send_channel_message(channel_id, (list + "\r\n").as_bytes()).await;
+                let _ = tcp_map
+                    .send_channel_message(channel_id, (list + "\r\n").as_bytes())
+                    .await;
             }
             maybe_end_channel(tcp_map, channel_id).await;
         }
@@ -1554,12 +1816,25 @@ async fn dispatch_task(
             } else {
                 String::new()
             };
-            match remove_forward_entry(tcp_map, usb_map, forward_map, connect_key, channel_id, &spec).await {
+            match remove_forward_entry(
+                tcp_map,
+                usb_map,
+                forward_map,
+                connect_key,
+                channel_id,
+                &spec,
+            )
+            .await
+            {
                 Ok(msg) => {
-                    let _ = tcp_map.send_channel_message(channel_id, (msg + "\r\n").as_bytes()).await;
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, (msg + "\r\n").as_bytes())
+                        .await;
                 }
                 Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await;
                 }
             }
             maybe_end_channel(tcp_map, channel_id).await;
@@ -1571,54 +1846,77 @@ async fn dispatch_task(
             debug!("dispatch_task: forwarding JdwpTrack to daemon");
             match resolve_session_id(connect_map, connect_key).await {
                 Ok(session_id) => {
-                let payload = if params.iter().any(|p| p == "-a") {
-                    b"a".to_vec()
-                } else if params.iter().any(|p| p == "-p") {
-                    b"p".to_vec()
-                } else {
-                    vec![]
-                };
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-                usb_map.register_response_channel(session_id, channel_id, tx).await;
-                let msg = TaskMessage {
-                    channel_id,
-                    command: cmd,
-                    payload,
-                };
-                if let Err(e) = send_to_session(tcp_map, usb_map, session_id, &concat_pack(&msg)).await {
-                    tcp_map.send_channel_message(channel_id, format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes()).await?;
-                    maybe_end_channel(tcp_map, channel_id).await;
-                    usb_map.unregister_response_channel(session_id, channel_id).await;
-                    return Ok(());
-                }
-                tcp_map.associate_channel_with_session(channel_id, session_id).await;
-                // Stream daemon responses back, stripping the KernelEcho log-level byte
-                // so DevEco Studio / IDE clients receive the raw ASCII process list.
-                let tcp_map_clone = tcp_map.clone();
-                let usb_map_clone = usb_map.clone();
-                tokio::spawn(async move {
-                    while let Some(task) = rx.recv().await {
-                        if task.command == HdcCommand::KernelChannelClose {
-                            break;
-                        }
-                        let payload = if task.command == HdcCommand::KernelEcho && !task.payload.is_empty() {
-                            &task.payload[1..]
-                        } else {
-                            &task.payload[..]
-                        };
-                        if tcp_map_clone.send_channel_message(channel_id, payload).await.is_err() {
-                            break;
-                        }
+                    let payload = if params.iter().any(|p| p == "-a") {
+                        b"a".to_vec()
+                    } else if params.iter().any(|p| p == "-p") {
+                        b"p".to_vec()
+                    } else {
+                        vec![]
+                    };
+                    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
+                    usb_map
+                        .register_response_channel(session_id, channel_id, tx)
+                        .await;
+                    let msg = TaskMessage {
+                        channel_id,
+                        command: cmd,
+                        payload,
+                    };
+                    if let Err(e) =
+                        send_to_session(tcp_map, usb_map, session_id, &concat_pack(&msg)).await
+                    {
+                        tcp_map
+                            .send_channel_message(
+                                channel_id,
+                                format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes(),
+                            )
+                            .await?;
+                        maybe_end_channel(tcp_map, channel_id).await;
+                        usb_map
+                            .unregister_response_channel(session_id, channel_id)
+                            .await;
+                        return Ok(());
                     }
-                    let _ = tcp_map_clone.end_channel(channel_id).await;
-                    usb_map_clone.unregister_response_channel(session_id, channel_id).await;
-                });
+                    tcp_map
+                        .associate_channel_with_session(channel_id, session_id)
+                        .await;
+                    // Stream daemon responses back, stripping the KernelEcho log-level byte
+                    // so DevEco Studio / IDE clients receive the raw ASCII process list.
+                    let tcp_map_clone = tcp_map.clone();
+                    let usb_map_clone = usb_map.clone();
+                    tokio::spawn(async move {
+                        while let Some(task) = rx.recv().await {
+                            if task.command == HdcCommand::KernelChannelClose {
+                                break;
+                            }
+                            let payload = if task.command == HdcCommand::KernelEcho
+                                && !task.payload.is_empty()
+                            {
+                                &task.payload[1..]
+                            } else {
+                                &task.payload[..]
+                            };
+                            if tcp_map_clone
+                                .send_channel_message(channel_id, payload)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        let _ = tcp_map_clone.end_channel(channel_id).await;
+                        usb_map_clone
+                            .unregister_response_channel(session_id, channel_id)
+                            .await;
+                    });
+                }
+                Err(e) => {
+                    tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await?;
+                    maybe_end_channel(tcp_map, channel_id).await;
+                }
             }
-            Err(e) => {
-                tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await?;
-                maybe_end_channel(tcp_map, channel_id).await;
-            }
-        }
         }
         HdcCommand::JdwpList => {
             debug!("dispatch_task: forwarding JdwpList to daemon");
@@ -1631,13 +1929,22 @@ async fn dispatch_task(
                     };
                     let data = concat_pack(&msg);
                     if let Err(e) = send_to_session(tcp_map, usb_map, session_id, &data).await {
-                        tcp_map.send_channel_message(channel_id, format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes()).await?;
+                        tcp_map
+                            .send_channel_message(
+                                channel_id,
+                                format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes(),
+                            )
+                            .await?;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
-                    tcp_map.associate_channel_with_session(channel_id, session_id).await;
+                    tcp_map
+                        .associate_channel_with_session(channel_id, session_id)
+                        .await;
                 }
                 Err(e) => {
-                    tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await?;
+                    tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await?;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
@@ -1646,27 +1953,46 @@ async fn dispatch_task(
         | HdcCommand::FlashdFlashInit
         | HdcCommand::FlashdErase
         | HdcCommand::FlashdFormat => {
-            debug!("Flashd command: cmd={:?}, connect_key={}, channel_id={}, params={:?}", cmd, connect_key, channel_id, params);
+            debug!(
+                "Flashd command: cmd={:?}, connect_key={}, channel_id={}, params={:?}",
+                cmd, connect_key, channel_id, params
+            );
             match resolve_connect_key(connect_map, connect_key).await {
                 Ok(actual_key) => {
                     if let Some(session_id) = connect_map.get_session_id(&actual_key).await {
-                        if let Err(e) = handle_server_flashd(tcp_map, usb_map, session_id, channel_id, cmd, params).await {
-                            let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                        if let Err(e) = handle_server_flashd(
+                            tcp_map, usb_map, session_id, channel_id, cmd, params,
+                        )
+                        .await
+                        {
+                            let _ = tcp_map
+                                .send_channel_message(
+                                    channel_id,
+                                    format!("[Fail]{e}\r\n").as_bytes(),
+                                )
+                                .await;
                             maybe_end_channel(tcp_map, channel_id).await;
                         }
                     } else {
-                        let _ = tcp_map.send_channel_message(channel_id, b"[Fail]Session not found\r\n").await;
+                        let _ = tcp_map
+                            .send_channel_message(channel_id, b"[Fail]Session not found\r\n")
+                            .await;
                         maybe_end_channel(tcp_map, channel_id).await;
                     }
                 }
                 Err(e) => {
-                    let _ = tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await;
+                    let _ = tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await;
                     maybe_end_channel(tcp_map, channel_id).await;
                 }
             }
         }
         _ => {
-            warn!("dispatch_task: forwarding cmd={:?}, connect_key='{connect_key}', params={:?}", cmd, params);
+            warn!(
+                "dispatch_task: forwarding cmd={:?}, connect_key='{connect_key}', params={:?}",
+                cmd, params
+            );
             // Fallback: list targets should not reach here, but handle defensively
             if cmd == HdcCommand::KernelTargetList || cmd == HdcCommand::KernelTargetDiscover {
                 let is_full = params.iter().any(|p| p == "v" || p == "-v");
@@ -1676,7 +2002,9 @@ async fn dispatch_task(
                 } else {
                     list.join("\n")
                 };
-                tcp_map.send_channel_message(channel_id, (msg + "\r\n").as_bytes()).await?;
+                tcp_map
+                    .send_channel_message(channel_id, (msg + "\r\n").as_bytes())
+                    .await?;
                 maybe_end_channel(tcp_map, channel_id).await;
                 return Ok(());
             }
@@ -1684,57 +2012,70 @@ async fn dispatch_task(
             debug!("dispatch_task: connect_key='{connect_key}', looking for session");
             match resolve_session_id(connect_map, connect_key).await {
                 Ok(session_id) => {
-                debug!("dispatch_task: found session_id={session_id}");
-                // Strip command name from parameters for most commands
-                let payload = match cmd {
-                    HdcCommand::UnityExecute | HdcCommand::UnityReboot |
-                    HdcCommand::UnityRemount | HdcCommand::UnityRunmode |
-                    HdcCommand::UnityRootrun | HdcCommand::UnityHilog |
-                    HdcCommand::UnityBugreportInit => {
-                        if params.len() > 1 {
-                            params[1..].join(" ").into_bytes()
-                        } else {
-                            vec![]
+                    debug!("dispatch_task: found session_id={session_id}");
+                    // Strip command name from parameters for most commands
+                    let payload = match cmd {
+                        HdcCommand::UnityExecute
+                        | HdcCommand::UnityReboot
+                        | HdcCommand::UnityRemount
+                        | HdcCommand::UnityRunmode
+                        | HdcCommand::UnityRootrun
+                        | HdcCommand::UnityHilog
+                        | HdcCommand::UnityBugreportInit => {
+                            if params.len() > 1 {
+                                params[1..].join(" ").into_bytes()
+                            } else {
+                                vec![]
+                            }
+                        }
+                        HdcCommand::AppUninstall => {
+                            // Skip "uninstall" prefix, send only package name and options
+                            if params.len() > 1 {
+                                params[1..].join(" ").into_bytes()
+                            } else {
+                                vec![]
+                            }
+                        }
+                        _ => params.join(" ").into_bytes(),
+                    };
+                    let msg = TaskMessage {
+                        channel_id,
+                        command: cmd,
+                        payload,
+                    };
+                    let data = concat_pack(&msg);
+                    // Try TCP first, then fallback to USB
+                    if tcp_map.send_to_session(session_id, &data).await.is_err() {
+                        if let Err(e) = usb_map.send_to_session(session_id, &data).await {
+                            tcp_map
+                                .send_channel_message(
+                                    channel_id,
+                                    format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes(),
+                                )
+                                .await?;
                         }
                     }
-                    HdcCommand::AppUninstall => {
-                        // Skip "uninstall" prefix, send only package name and options
-                        if params.len() > 1 {
-                            params[1..].join(" ").into_bytes()
-                        } else {
-                            vec![]
-                        }
+                    // Track this channel so we can close it if the USB device disconnects.
+                    tcp_map
+                        .associate_channel_with_session(channel_id, session_id)
+                        .await;
+                    // For commands that the daemon does not close itself (e.g. uninstall),
+                    // collect responses and close the channel after a short idle timeout.
+                    if cmd == HdcCommand::AppUninstall {
+                        let _ = collect_daemon_response_then_close(
+                            tcp_map, usb_map, session_id, channel_id,
+                        )
+                        .await;
                     }
-                    _ => params.join(" ").into_bytes(),
-                };
-                let msg = TaskMessage {
-                    channel_id,
-                    command: cmd,
-                    payload,
-                };
-                let data = concat_pack(&msg);
-                // Try TCP first, then fallback to USB
-                if tcp_map.send_to_session(session_id, &data).await.is_err() {
-                    if let Err(e) = usb_map.send_to_session(session_id, &data).await {
-                        tcp_map.send_channel_message(channel_id, format!("[Fail]Send to daemon failed: {e}\r\n").as_bytes()).await?;
-                    }
+                    // For other commands the daemon is expected to send KernelChannelClose
                 }
-                // Track this channel so we can close it if the USB device disconnects.
-                tcp_map.associate_channel_with_session(channel_id, session_id).await;
-                // For commands that the daemon does not close itself (e.g. uninstall),
-                // collect responses and close the channel after a short idle timeout.
-                if cmd == HdcCommand::AppUninstall {
-                    let _ = collect_daemon_response_then_close(
-                        tcp_map, usb_map, session_id, channel_id,
-                    ).await;
+                Err(e) => {
+                    tcp_map
+                        .send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes())
+                        .await?;
+                    maybe_end_channel(tcp_map, channel_id).await;
                 }
-                // For other commands the daemon is expected to send KernelChannelClose
             }
-            Err(e) => {
-                tcp_map.send_channel_message(channel_id, format!("[Fail]{e}\r\n").as_bytes()).await?;
-                maybe_end_channel(tcp_map, channel_id).await;
-            }
-        }
         }
     }
     Ok(())
@@ -1748,14 +2089,20 @@ async fn build_forward_list(forward_map: &ForwardMap, connect_key_filter: &str) 
     let guard = forward_map.lock().await;
     let mut lines = Vec::new();
     for (_key, entry) in guard.iter() {
-        if !connect_key_filter.is_empty() && connect_key_filter != "any" && entry.connect_key != connect_key_filter {
+        if !connect_key_filter.is_empty()
+            && connect_key_filter != "any"
+            && entry.connect_key != connect_key_filter
+        {
             continue;
         }
         let dir_str = match entry.direction {
             ForwardDirection::Forward => "[Forward]",
             ForwardDirection::Reverse => "[Reverse]",
         };
-        lines.push(format!("{}    {}    {}", entry.connect_key, entry.task_string, dir_str));
+        lines.push(format!(
+            "{}    {}    {}",
+            entry.connect_key, entry.task_string, dir_str
+        ));
     }
     lines.join("\r\n")
 }
@@ -1775,7 +2122,9 @@ async fn remove_forward_entry(
         let keys_to_remove: Vec<String> = guard
             .iter()
             .filter(|(_k, v)| {
-                connect_key_filter.is_empty() || connect_key_filter == "any" || v.connect_key == connect_key_filter
+                connect_key_filter.is_empty()
+                    || connect_key_filter == "any"
+                    || v.connect_key == connect_key_filter
             })
             .map(|(k, _v)| k.clone())
             .collect();
@@ -1792,11 +2141,15 @@ async fn remove_forward_entry(
                     command: HdcCommand::KernelChannelClose,
                     payload: vec![0],
                 };
-                let _ = send_to_session(tcp_map, usb_map, entry.session_id, &concat_pack(&close_msg)).await;
+                let _ =
+                    send_to_session(tcp_map, usb_map, entry.session_id, &concat_pack(&close_msg))
+                        .await;
                 removed += 1;
             }
         }
-        return Ok(format!("Remove forward ruler success, removed {removed} rulers"));
+        return Ok(format!(
+            "Remove forward ruler success, removed {removed} rulers"
+        ));
     }
 
     // Try exact match first, then prefix match
@@ -1805,8 +2158,14 @@ async fn remove_forward_entry(
         found_key = Some(spec.to_string());
     } else {
         for (key, entry) in guard.iter() {
-            if key == spec || key.ends_with(&format!(" {}", spec)) || key.starts_with(&format!("{} ", spec)) {
-                if connect_key_filter.is_empty() || connect_key_filter == "any" || entry.connect_key == connect_key_filter {
+            if key == spec
+                || key.ends_with(&format!(" {}", spec))
+                || key.starts_with(&format!("{} ", spec))
+            {
+                if connect_key_filter.is_empty()
+                    || connect_key_filter == "any"
+                    || entry.connect_key == connect_key_filter
+                {
                     found_key = Some(key.clone());
                     break;
                 }
@@ -1825,12 +2184,16 @@ async fn remove_forward_entry(
                 command: HdcCommand::KernelChannelClose,
                 payload: vec![0],
             };
-            let _ = send_to_session(tcp_map, usb_map, entry.session_id, &concat_pack(&close_msg)).await;
+            let _ =
+                send_to_session(tcp_map, usb_map, entry.session_id, &concat_pack(&close_msg)).await;
             return Ok(format!("Remove forward ruler success, ruler:{key}"));
         }
     }
 
-    Err(Error::new(ErrorKind::NotFound, format!("Remove forward ruler failed, ruler is not exist {spec}")))
+    Err(Error::new(
+        ErrorKind::NotFound,
+        format!("Remove forward ruler failed, ruler is not exist {spec}"),
+    ))
 }
 
 fn make_tlv(tag: &str, val: &str) -> String {
@@ -1872,7 +2235,8 @@ async fn recv_tcp_frame(
 ) -> io::Result<Vec<u8>> {
     if let Some(cipher) = cipher {
         let len_bytes = crate::transfer::tcp::read_frame(rd, 4).await?;
-        let len = u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+        let len =
+            u32::from_be_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
         let ct = crate::transfer::tcp::read_frame(rd, len).await?;
         let mut cipher = cipher.lock().await;
         cipher.decrypt(&ct)
@@ -1892,7 +2256,10 @@ async fn start_tcp_daemon_session(
     // Official TargetConnect port validation: 1-5 digits, value in 1..=65535.
     let port_str = addr.rsplit_once(':').map(|(_, p)| p).unwrap_or("");
     if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::new(ErrorKind::InvalidInput, "The port must be digit str"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "The port must be digit str",
+        ));
     }
     match port_str.parse::<u16>() {
         Ok(port) if port > 0 => {}
@@ -1900,9 +2267,11 @@ async fn start_tcp_daemon_session(
     }
     // tconn is also used as a preflight. Repeated shell/install checks must
     // reuse the authenticated session rather than opening a new auth socket.
-    if let Some(session_id)=connect_map.connected_session(addr).await {
-        if tcp_map.has_session(session_id).await {return Ok(());}
-        connect_map.remove_session(addr,session_id).await;
+    if let Some(session_id) = connect_map.connected_session(addr).await {
+        if tcp_map.has_session(session_id).await {
+            return Ok(());
+        }
+        connect_map.remove_session(addr, session_id).await;
     }
     let stream = TcpStream::connect(addr).await?;
     let session_id = rand::random::<u32>();
@@ -1925,7 +2294,9 @@ async fn start_tcp_daemon_session(
         command: HdcCommand::KernelHandshake,
         payload: handshake.serialize(),
     };
-    tcp_map.send_to_session(session_id, &concat_pack(&msg)).await?;
+    tcp_map
+        .send_to_session(session_id, &concat_pack(&msg))
+        .await?;
 
     // Authentication exchange loop, matching the USB handshake flow.
     let mut last_daemon_buf = String::new();
@@ -1998,16 +2369,17 @@ async fn start_tcp_daemon_session(
                         "Daemon requested encrypted TCP channel but OHOS_HDC_ENCRYPT_CHANNEL is not set to 1",
                     ));
                 }
-                let encrypted_psk = match base64::engine::general_purpose::STANDARD.decode(&daemon_hs.buf) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = tcp_map.end_session(session_id).await;
-                        return Err(Error::new(
-                            ErrorKind::InvalidData,
-                            format!("Failed to base64-decode daemon PSK: {e}"),
-                        ));
-                    }
-                };
+                let encrypted_psk =
+                    match base64::engine::general_purpose::STANDARD.decode(&daemon_hs.buf) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let _ = tcp_map.end_session(session_id).await;
+                            return Err(Error::new(
+                                ErrorKind::InvalidData,
+                                format!("Failed to base64-decode daemon PSK: {e}"),
+                            ));
+                        }
+                    };
                 let psk_bytes = match crate::auth::decrypt_psk(&encrypted_psk) {
                     Ok(v) => v,
                     Err(e) => {
@@ -2027,7 +2399,9 @@ async fn start_tcp_daemon_session(
                 }
                 let mut psk = [0u8; 32];
                 psk.copy_from_slice(&psk_bytes);
-                tcp_map.set_session_cipher(session_id, PskCipher::new(&psk, true)).await;
+                tcp_map
+                    .set_session_cipher(session_id, PskCipher::new(&psk, true))
+                    .await;
 
                 // Reply with an empty PSK-ACK so the daemon enables encryption too.
                 handshake.auth_type = AUTH_TYPE_SSL_TLS_PSK;
@@ -2037,7 +2411,9 @@ async fn start_tcp_daemon_session(
                     command: HdcCommand::KernelHandshake,
                     payload: handshake.serialize(),
                 };
-                tcp_map.send_to_session(session_id, &concat_pack(&msg)).await?;
+                tcp_map
+                    .send_to_session(session_id, &concat_pack(&msg))
+                    .await?;
                 info!("Encrypted TCP channel enabled for {addr}");
                 auth_ok = true;
                 break;
@@ -2060,7 +2436,9 @@ async fn start_tcp_daemon_session(
                     command: HdcCommand::KernelHandshake,
                     payload: handshake.serialize(),
                 };
-                tcp_map.send_to_session(session_id, &concat_pack(&msg)).await?;
+                tcp_map
+                    .send_to_session(session_id, &concat_pack(&msg))
+                    .await?;
                 info!("Public key sent to daemon for {addr}; confirm network debugging authorization on the device if needed.");
             }
             x if x == AuthType::Signature as u8 => {
@@ -2082,7 +2460,9 @@ async fn start_tcp_daemon_session(
                     command: HdcCommand::KernelHandshake,
                     payload: handshake.serialize(),
                 };
-                tcp_map.send_to_session(session_id, &concat_pack(&msg)).await?;
+                tcp_map
+                    .send_to_session(session_id, &concat_pack(&msg))
+                    .await?;
                 info!("Signature sent to daemon for {addr}");
             }
             x if x == AuthType::Token as u8 => {
@@ -2132,8 +2512,9 @@ async fn start_tcp_daemon_session(
     if !heartbeat_disabled {
         let tcp_map_heartbeat = tcp_map.clone();
         tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(tokio::time::Duration::from_millis(HEARTBEAT_INTERVAL as u64));
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(
+                HEARTBEAT_INTERVAL as u64,
+            ));
             loop {
                 interval.tick().await;
                 let heartbeat = TaskMessage {
@@ -2165,7 +2546,9 @@ async fn start_tcp_daemon_session(
                 Err(e) => {
                     warn!("daemon read error: {e}");
                     // A late EOF from an old socket cannot erase its replacement.
-                    connect_map_clone.remove_session(&connect_key,session_id).await;
+                    connect_map_clone
+                        .remove_session(&connect_key, session_id)
+                        .await;
                     let _ = tcp_map_clone.end_session(session_id).await;
                     break;
                 }
@@ -2181,16 +2564,17 @@ async fn start_tcp_daemon_session(
                 continue;
             }
             // Route file/app/forward responses to their registered handlers.
-            if usb_map_clone.route_response(session_id, task.channel_id, task.clone()).await {
+            if usb_map_clone
+                .route_response(session_id, task.channel_id, task.clone())
+                .await
+            {
                 continue;
             }
             if task.command == HdcCommand::KernelHandshake {
                 if let Ok(daemon_hs) = SessionHandShake::deserialize(&task.payload) {
                     match daemon_hs.auth_type {
                         x if x == AuthType::Signature as u8 => {
-                            if let Ok(signature) =
-                                crate::auth::rsa_sign_challenge(&daemon_hs.buf)
-                            {
+                            if let Ok(signature) = crate::auth::rsa_sign_challenge(&daemon_hs.buf) {
                                 let reply_hs = SessionHandShake {
                                     banner: HANDSHAKE_MESSAGE.to_string(),
                                     auth_type: AuthType::Signature as u8,
@@ -2221,7 +2605,9 @@ async fn start_tcp_daemon_session(
                 } else {
                     &task.payload[1..]
                 };
-                let _ = tcp_map_clone.send_channel_message(task.channel_id, payload).await;
+                let _ = tcp_map_clone
+                    .send_channel_message(task.channel_id, payload)
+                    .await;
             } else if task.command == HdcCommand::KernelEchoRaw {
                 let _ = tcp_map_clone
                     .send_channel_message(task.channel_id, &task.payload)
@@ -2272,8 +2658,8 @@ pub async fn server_fork(addr: &str, log_level: usize, forward_listen_ip: &str) 
 
     #[cfg(target_os = "windows")]
     {
-        use std::process::Stdio;
         use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
         let result = std::process::Command::new(&current_exe)
             .args(&args)
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
@@ -2292,9 +2678,7 @@ pub async fn server_fork(addr: &str, log_level: usize, forward_listen_ip: &str) 
 
     #[cfg(not(target_os = "windows"))]
     {
-        let result = std::process::Command::new(&current_exe)
-            .args(&args)
-            .spawn();
+        let result = std::process::Command::new(&current_exe).args(&args).spawn();
         match result {
             Ok(_) => {
                 tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
@@ -2331,8 +2715,7 @@ async fn get_process_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     #[cfg(target_os = "windows")]
     {
-        let output = std::process::Command::new("tasklist")
-            .output();
+        let output = std::process::Command::new("tasklist").output();
         if let Ok(output) = output {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
@@ -2373,7 +2756,9 @@ async fn run_server_shell_bridge(
 
     // Register response channel for shell data from daemon
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     // Send initial shell command to daemon
     // Interactive shell uses ShellInit, not UnityExecute
@@ -2386,7 +2771,9 @@ async fn run_server_shell_bridge(
     if let Err(e) = usb_map.send_to_session(session_id, &data).await {
         warn!("Failed to send shell init: {e}");
         let _ = wr.write_all(format!("[Fail]{e}\r\n").as_bytes()).await;
-        usb_map.unregister_response_channel(session_id, channel_id).await;
+        usb_map
+            .unregister_response_channel(session_id, channel_id)
+            .await;
         let _ = wr.shutdown().await;
         return;
     }
@@ -2398,9 +2785,15 @@ async fn run_server_shell_bridge(
             match rx.recv().await {
                 Some(task) => {
                     match task.command {
-                        HdcCommand::ShellData | HdcCommand::KernelEcho | HdcCommand::KernelEchoRaw => {
+                        HdcCommand::ShellData
+                        | HdcCommand::KernelEcho
+                        | HdcCommand::KernelEchoRaw => {
                             // Send as length-prefixed raw data to client
-                            let msg = [&(task.payload.len() as u32).to_be_bytes()[..], &task.payload].concat();
+                            let msg = [
+                                &(task.payload.len() as u32).to_be_bytes()[..],
+                                &task.payload,
+                            ]
+                            .concat();
                             if wr_for_daemon.write_all(&msg).await.is_err() {
                                 let _ = wr_for_daemon.shutdown().await;
                                 break;
@@ -2445,7 +2838,9 @@ async fn run_server_shell_bridge(
     }
 
     let _ = daemon_reader.await;
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
 }
 
 // ============================================================================
@@ -2455,16 +2850,49 @@ async fn run_server_shell_bridge(
 fn strip_quotes(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
-        s[1..s.len()-1].to_string()
+        s[1..s.len() - 1].to_string()
     } else {
         s.to_string()
     }
 }
 
+/// Reject path values that must never reach the filesystem or the daemon.
+///
+/// `..` components would let a crafted channel frame escape the client
+/// directory, NUL would truncate OS calls, and `PARAM_SEP` must never survive
+/// decoding (its presence means a smuggled parameter boundary).
+fn reject_unsafe_path(value: &str, label: &str) -> io::Result<()> {
+    if value.is_empty() {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("{label} 为空")));
+    }
+    if value.bytes().any(|b| b == 0) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} 包含 NUL"),
+        ));
+    }
+    if value.contains(crate::parser::PARAM_SEP) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} 包含非法分隔符"),
+        ));
+    }
+    if value.split(['/', '\\']).any(|component| component == "..") {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} 不允许包含 .."),
+        ));
+    }
+    Ok(())
+}
+
 fn resolve_file_paths(params: &[String]) -> io::Result<(String, String)> {
     // params format: ["file", "send", "-cwd", "<dir>", "<local>", "<remote>"] or ["file", "send", "<local>", "<remote>"]
     if params.len() < 4 {
-        return Err(Error::new(ErrorKind::InvalidInput, "Missing file path arguments"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Missing file path arguments",
+        ));
     }
     let mut idx = 2; // skip "file" and "send"
     let mut cwd = String::new();
@@ -2473,15 +2901,30 @@ fn resolve_file_paths(params: &[String]) -> io::Result<(String, String)> {
         idx += 2;
     }
     if params.len() < idx + 2 {
-        return Err(Error::new(ErrorKind::InvalidInput, "Missing local or remote path"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Missing local or remote path",
+        ));
     }
     let local_raw = strip_quotes(&params[idx]);
     let remote_raw = strip_quotes(&params[idx + 1]);
-    let local_path = if cwd.is_empty() {
+    reject_unsafe_path(&local_raw, "本地路径")?;
+    reject_unsafe_path(&remote_raw, "远端路径")?;
+    // Absolute host paths are used as-is (still sandbox-checked above); only
+    // bare relative paths are resolved against the client working directory.
+    // Either way the already-validated `..` rejection keeps the result inside
+    // the intended directory: joining can only prepend `cwd`.
+    let local_path = if cwd.is_empty() || std::path::Path::new(&local_raw).is_absolute() {
         local_raw
     } else {
-        format!("{}{}{}", cwd.trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR, local_raw)
+        format!(
+            "{}{}{}",
+            cwd.trim_end_matches(std::path::MAIN_SEPARATOR),
+            std::path::MAIN_SEPARATOR,
+            local_raw
+        )
     };
+    reject_unsafe_path(&local_path, "本地路径")?;
     Ok((local_path, remote_raw))
 }
 
@@ -2503,11 +2946,20 @@ async fn usb_send_and_wait(
             if task.command == expected_cmd {
                 Ok(task)
             } else {
-                Err(Error::new(ErrorKind::InvalidData, format!("Expected {:?}, got {:?}", expected_cmd, task.command)))
+                Err(Error::new(
+                    ErrorKind::InvalidData,
+                    format!("Expected {:?}, got {:?}", expected_cmd, task.command),
+                ))
             }
         }
-        Ok(None) => Err(Error::new(ErrorKind::ConnectionAborted, "Response channel closed")),
-        Err(_) => Err(Error::new(ErrorKind::TimedOut, "Timeout waiting for daemon response")),
+        Ok(None) => Err(Error::new(
+            ErrorKind::ConnectionAborted,
+            "Response channel closed",
+        )),
+        Err(_) => Err(Error::new(
+            ErrorKind::TimedOut,
+            "Timeout waiting for daemon response",
+        )),
     }
 }
 
@@ -2520,9 +2972,9 @@ async fn handle_server_file_send(
 ) -> io::Result<()> {
     let (local_path, remote_path) = resolve_file_paths(params)?;
 
-    let metadata = tokio::fs::metadata(&local_path).await.map_err(|e| {
-        Error::new(ErrorKind::NotFound, format!("Local file not found: {e}"))
-    })?;
+    let metadata = tokio::fs::metadata(&local_path)
+        .await
+        .map_err(|e| Error::new(ErrorKind::NotFound, format!("Local file not found: {e}")))?;
     let file_size = metadata.len();
 
     info!("file send: local={local_path}, remote={remote_path}, size={file_size}");
@@ -2534,7 +2986,9 @@ async fn handle_server_file_send(
         .unwrap_or_default();
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let result = async {
         // Step 1: Send KernelWakeupSlavetask to daemon (pre-creates slave task, no response)
@@ -2671,7 +3125,9 @@ async fn handle_server_file_send(
         Ok(())
     }.await;
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     result
 }
 
@@ -2699,7 +3155,9 @@ async fn handle_server_file_recv(
     }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let result = async {
         // Step 1: Send FileInit to daemon. Daemon becomes master (reader).
@@ -2839,16 +3297,141 @@ async fn handle_server_file_recv(
         Ok(())
     }.await;
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     result
 }
 
+/// Install result as three distinct states.
+///
+/// Transport completion (bytes written / `FileFinish`) is NOT success: only
+/// the daemon's `AppFinish` carrying bm's own success receipt counts. Every
+/// other ending -- empty reply, progress-only chatter, early channel close,
+/// peer gone, timeout, cancellation -- is `Unknown` (retryable) or `Failed`
+/// (explicit rejection), never success. The bridge and the UI map these to
+/// separate states (`[Fail]` vs `[Unknown]`) instead of `contains("success")`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// `AppFinish` with bm's success receipt line.
+    Success,
+    /// Explicit failure text from the daemon.
+    Failed,
+    /// No reliable receipt: empty, progress-only, interrupted, timed out.
+    Unknown,
+}
+
+/// Classify one bm/install result text. Failure markers always win over a
+/// stale success line; success requires bm's receipt as a FULL line
+/// (case-insensitive, trailing `.`/`。` optional) so that e.g.
+/// "unsuccessful" can never count. Anything else -- including a bare
+/// "AppMod finish" transfer note -- is `Unknown`.
+pub fn classify_install_output(message: &str) -> InstallOutcome {
+    let text = message.trim();
+    if text.is_empty() {
+        return InstallOutcome::Unknown;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("[fail]")
+        || lower.contains("error:")
+        || lower.contains("failed")
+        || lower.contains("install failed")
+        || lower.contains("failure")
+        || lower.contains("not installed")
+    {
+        return InstallOutcome::Failed;
+    }
+    let receipt = text.lines().any(|line| {
+        line.trim()
+            .trim_end_matches(['.', '。'])
+            .trim()
+            .eq_ignore_ascii_case("install bundle successfully")
+    });
+    if receipt {
+        InstallOutcome::Success
+    } else {
+        InstallOutcome::Unknown
+    }
+}
+
+/// Classify one raw `AppFinish` payload: `[mode, status, utf8-text...]`.
+/// Short payloads carry no receipt and are `Unknown`, never success.
+pub fn classify_app_finish(payload: &[u8]) -> (u8, InstallOutcome, String) {
+    if payload.len() < 2 {
+        return (
+            0,
+            InstallOutcome::Unknown,
+            "Invalid AppFinish payload".to_string(),
+        );
+    }
+    let mode = payload[0];
+    // payload[1] (daemon status byte) is ambiguous across daemon builds
+    // (some put 0 for success AND for error text), so the bm text alone
+    // decides: only an explicit success receipt is success.
+    let message = String::from_utf8_lossy(&payload[2..]).to_string();
+    let outcome = classify_install_output(&message);
+    (mode, outcome, message)
+}
+
 fn app_install_succeeded(status: u8, message: &str) -> bool {
-    // Some daemons put zero in the result byte even when bm prints an error.
-    // Never discard that text or turn an unauthorized/unsigned HAP into success.
-    let text = message.to_ascii_lowercase();
-    status <= 1 && !text.contains("error:") && !text.contains("failed") &&
-        !text.contains("[fail]") && text.contains("install bundle successfully")
+    // Kept for the existing regression test. The daemon status byte is
+    // ambiguous across builds, so only the explicit bm receipt counts.
+    let _ = status;
+    classify_install_output(message) == InstallOutcome::Success
+}
+
+/// Wait for the daemon install result after the transfer stream finishes.
+///
+/// Returns the raw `(mode, outcome, text)` triple. Progress echoes
+/// (`KernelEcho`/`KernelEchoRaw`) are forwarded to the host channel for UI
+/// display but never decide the outcome. Anything other than `AppFinish`
+/// -- early `KernelChannelClose`, peer gone, timeout -- surfaces as an
+/// `[Unknown]` error (retryable) rather than success, so "transfer done"
+/// can never be mistaken for "installed".
+async fn await_install_outcome(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<TaskMessage>,
+    tcp_map: &TcpMap,
+    channel_id: u32,
+    timeout: std::time::Duration,
+) -> io::Result<(u8, InstallOutcome, String)> {
+    tokio::time::timeout(timeout, async {
+        loop {
+            match rx.recv().await {
+                Some(task) => match task.command {
+                    HdcCommand::AppFinish => return Ok(classify_app_finish(&task.payload)),
+                    HdcCommand::KernelEcho | HdcCommand::KernelEchoRaw => {
+                        let msg = String::from_utf8_lossy(&task.payload);
+                        tcp_map
+                            .send_channel_message(channel_id, msg.as_bytes())
+                            .await
+                            .ok();
+                    }
+                    HdcCommand::KernelChannelClose => {
+                        return Err(Error::new(
+                            ErrorKind::ConnectionAborted,
+                            "[Unknown]安装通道提前关闭，未收到安装结果（仅传输完成，结果未知）",
+                        ));
+                    }
+                    other => {
+                        debug!("unexpected command during app install: {:?}", other);
+                    }
+                },
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::ConnectionAborted,
+                        "[Unknown]安装响应通道已关闭，未收到安装结果（结果未知）",
+                    ));
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        Error::new(
+            ErrorKind::TimedOut,
+            "[Unknown]等待安装结果超时（仅传输完成，结果未知，请检查设备后重试）",
+        )
+    })?
 }
 
 /// Only the receiver's write-completion receipt proves a file was persisted.
@@ -2861,27 +3444,61 @@ async fn wait_for_file_write(
         while let Some(task) = rx.recv().await {
             match task.command {
                 HdcCommand::FileFinish if task.payload.as_slice() == [1] => return Ok(()),
-                HdcCommand::KernelWakeupSlavetask => {},
+                HdcCommand::KernelWakeupSlavetask => {}
                 HdcCommand::KernelEcho | HdcCommand::KernelEchoRaw => {
                     let bytes = if task.command == HdcCommand::KernelEcho {
                         task.payload.get(1..).unwrap_or_default()
-                    } else { &task.payload };
+                    } else {
+                        &task.payload
+                    };
                     detail = String::from_utf8_lossy(bytes).chars().take(1024).collect();
-                    if task.command == HdcCommand::KernelEcho &&
-                        task.payload.first() == Some(&(MessageLevel::Fail as u8)) {
-                        return Err(Error::other(format!("File transfer write failed: {}", detail.trim())));
+                    if task.command == HdcCommand::KernelEcho
+                        && task.payload.first() == Some(&(MessageLevel::Fail as u8))
+                    {
+                        return Err(Error::other(format!(
+                            "File transfer write failed: {}",
+                            detail.trim()
+                        )));
                     }
-                },
-                HdcCommand::KernelChannelClose => return Err(Error::new(ErrorKind::ConnectionAborted,
-                    format!("Channel closed before file write completed: {}", detail.trim()))),
-                other => return Err(Error::new(ErrorKind::InvalidData,
-                    format!("Expected file write completion, got {other:?}: {}", detail.trim()))),
+                }
+                HdcCommand::KernelChannelClose => {
+                    return Err(Error::new(
+                        ErrorKind::ConnectionAborted,
+                        format!(
+                            "Channel closed before file write completed: {}",
+                            detail.trim()
+                        ),
+                    ))
+                }
+                other => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!(
+                            "Expected file write completion, got {other:?}: {}",
+                            detail.trim()
+                        ),
+                    ))
+                }
             }
         }
-        Err(Error::new(ErrorKind::ConnectionAborted,
-            format!("Response channel closed before file write completed: {}", detail.trim())))
-    }).await.map_err(|_| Error::new(ErrorKind::TimedOut,
-        format!("Timeout waiting for file write completion: {}", detail.trim())))?
+        Err(Error::new(
+            ErrorKind::ConnectionAborted,
+            format!(
+                "Response channel closed before file write completed: {}",
+                detail.trim()
+            ),
+        ))
+    })
+    .await
+    .map_err(|_| {
+        Error::new(
+            ErrorKind::TimedOut,
+            format!(
+                "Timeout waiting for file write completion: {}",
+                detail.trim()
+            ),
+        )
+    })?
 }
 
 async fn wait_for_app_begin(
@@ -2901,34 +3518,59 @@ async fn wait_for_app_begin(
                     // may legitimately arrive before the transfer begins.
                     let bytes = if task.command == HdcCommand::KernelEcho {
                         task.payload.get(1..).unwrap_or_default()
-                    } else { &task.payload };
+                    } else {
+                        &task.payload
+                    };
                     let text = String::from_utf8_lossy(bytes);
                     if !text.trim().is_empty() {
                         // Retain the latest diagnostic, bounded to 4 KiB. A
                         // burst of information must not crowd out the error.
                         detail = text.chars().take(1024).collect();
                     }
-                    if task.command == HdcCommand::KernelEcho &&
-                        task.payload.first() == Some(&(MessageLevel::Fail as u8)) {
-                        return Err(Error::other(format!("App transfer preparation failed: {}", detail.trim())));
+                    if task.command == HdcCommand::KernelEcho
+                        && task.payload.first() == Some(&(MessageLevel::Fail as u8))
+                    {
+                        return Err(Error::other(format!(
+                            "App transfer preparation failed: {}",
+                            detail.trim()
+                        )));
                     }
                 }
                 HdcCommand::KernelChannelClose => {
                     return Err(Error::other(if detail.trim().is_empty() {
                         "Channel closed before app transfer".into()
-                    } else { format!("App transfer preparation failed: {}", detail.trim()) }));
+                    } else {
+                        format!("App transfer preparation failed: {}", detail.trim())
+                    }));
                 }
-                other => return Err(Error::new(ErrorKind::InvalidData,
-                    format!("Expected AppBegin, got {other:?}"))),
+                other => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        format!("Expected AppBegin, got {other:?}"),
+                    ))
+                }
             }
         }
-        Err(Error::new(ErrorKind::ConnectionAborted, if detail.trim().is_empty() {
-            "Response channel closed before app transfer".into()
-        } else { format!("App transfer preparation failed: {}", detail.trim()) }))
-    }).await.map_err(|_| Error::new(ErrorKind::TimedOut,
-        if detail.trim().is_empty() {
-            "设备未在 60 秒内开始安装（可能仍在替换正在运行的旧版本，可稍后重试）".into()
-        } else { format!("Timeout waiting for AppBegin: {}", detail.trim()) }))?
+        Err(Error::new(
+            ErrorKind::ConnectionAborted,
+            if detail.trim().is_empty() {
+                "Response channel closed before app transfer".into()
+            } else {
+                format!("App transfer preparation failed: {}", detail.trim())
+            },
+        ))
+    })
+    .await
+    .map_err(|_| {
+        Error::new(
+            ErrorKind::TimedOut,
+            if detail.trim().is_empty() {
+                "设备未在 60 秒内开始安装（可能仍在替换正在运行的旧版本，可稍后重试）".into()
+            } else {
+                format!("Timeout waiting for AppBegin: {}", detail.trim())
+            },
+        )
+    })?
 }
 
 async fn handle_server_app_install(
@@ -2963,11 +3605,16 @@ async fn handle_server_app_install(
         idx += 1;
     }
     if packages.is_empty() {
-        return Err(Error::new(ErrorKind::InvalidInput, "[E006001] Not any installation package was found"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "[E006001] Not any installation package was found",
+        ));
     }
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let mut cleanup_dirs: Vec<PathBuf> = Vec::new();
     let result = async {
@@ -2983,32 +3630,44 @@ async fn handle_server_app_install(
                 .unwrap_or(false);
 
             let hap_paths: Vec<PathBuf> = if is_app_pack {
-                let temp_dir = std::env::temp_dir().join(format!("hdc_app_extract_{}", rand::random::<u32>()));
+                let temp_dir =
+                    std::env::temp_dir().join(format!("hdc_app_extract_{}", rand::random::<u32>()));
                 std::fs::create_dir_all(&temp_dir)?;
                 cleanup_dirs.push(temp_dir.clone());
                 let haps = extract_haps_from_app(&app_path, &temp_dir)?;
                 if haps.is_empty() {
-                    return Err(Error::new(ErrorKind::InvalidData, "No .hap found in .app package"));
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        "No .hap found in .app package",
+                    ));
                 }
                 haps
             } else {
                 vec![PathBuf::from(&app_path)]
             };
 
-            let total = hap_paths.iter().try_fold(0u64, |sum, path| std::fs::metadata(path).map(|meta| sum + meta.len()))?;
+            let total = hap_paths.iter().try_fold(0u64, |sum, path| {
+                std::fs::metadata(path).map(|meta| sum + meta.len())
+            })?;
             let mut sent = 0;
             for hap_path in &hap_paths {
-                install_single_hap(tcp_map, usb_map, session_id, channel_id, &mut rx, hap_path, &options,
-                                   &app_path, sent, total).await?;
+                install_single_hap(
+                    tcp_map, usb_map, session_id, channel_id, &mut rx, hap_path, &options,
+                    &app_path, sent, total,
+                )
+                .await?;
                 sent += std::fs::metadata(hap_path)?.len();
             }
         }
 
         maybe_end_channel(tcp_map, channel_id).await;
         Ok(())
-    }.await;
+    }
+    .await;
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     for dir in cleanup_dirs {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
@@ -3017,21 +3676,34 @@ async fn handle_server_app_install(
 
 fn extract_haps_from_app(app_path: &str, out_dir: &Path) -> io::Result<Vec<PathBuf>> {
     let file = std::fs::File::open(app_path)?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|e| Error::new(ErrorKind::InvalidData, format!("Failed to open .app as zip: {e}")))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("Failed to open .app as zip: {e}"),
+        )
+    })?;
     let mut haps = Vec::new();
     let mut total = 0;
     let mut names = std::collections::HashSet::new();
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)
+        let mut entry = archive
+            .by_index(i)
             .map_err(|e| Error::new(ErrorKind::InvalidData, format!("Zip entry error: {e}")))?;
         let name = entry.name().to_string();
         if name.to_ascii_lowercase().ends_with(".hap") {
             total += entry.size();
-            if name.starts_with('/') || name.contains(['\\', '\0', ':']) ||
-               name.split('/').any(|part| part == ".." || part == "." || part.is_empty()) ||
-               !names.insert(name.clone()) || haps.len() >= 32 || total > 2 * 1024 * 1024 * 1024 ||
-               entry.size() == 0 || entry.compressed_size() == 0 || entry.size() / entry.compressed_size() > 200 {
+            if name.starts_with('/')
+                || name.contains(['\\', '\0', ':'])
+                || name
+                    .split('/')
+                    .any(|part| part == ".." || part == "." || part.is_empty())
+                || !names.insert(name.clone())
+                || haps.len() >= 32
+                || total > 2 * 1024 * 1024 * 1024
+                || entry.size() == 0
+                || entry.compressed_size() == 0
+                || entry.size() / entry.compressed_size() > 200
+            {
                 return Err(Error::new(ErrorKind::InvalidData, "Unsafe APP package"));
             }
             let out_path = out_dir.join(format!("module-{}.hap", haps.len()));
@@ -3064,13 +3736,16 @@ async fn install_single_hap(
         .unwrap_or("app.hap");
     // Other sideload tools and interrupted tasks share /data/local/tmp. Never
     // truncate their same-named file or reuse an old task's transfer target.
-    let remote_name = format!("yopu-{session_id}-{channel_id}-{}.hap", rand::random::<u32>());
+    let remote_name = format!(
+        "yopu-{session_id}-{channel_id}-{}.hap",
+        rand::random::<u32>()
+    );
     let remote_path = format!("/data/local/tmp/{remote_name}");
     info!("app install: local={app_path_str}, remote={remote_path}");
 
-    let metadata = tokio::fs::metadata(app_path).await.map_err(|e| {
-        Error::new(ErrorKind::NotFound, format!("App file not found: {e}"))
-    })?;
+    let metadata = tokio::fs::metadata(app_path)
+        .await
+        .map_err(|e| Error::new(ErrorKind::NotFound, format!("App file not found: {e}")))?;
     let file_size = metadata.len();
 
     // Step 1: Send AppInit to daemon (creates daemon slave task, no direct response).
@@ -3139,7 +3814,8 @@ async fn install_single_hap(
         };
         let head_bytes = payload_head.serialize();
         let mut payload = vec![0u8; 64];
-        payload[..head_bytes.len().min(64)].copy_from_slice(&head_bytes[..head_bytes.len().min(64)]);
+        payload[..head_bytes.len().min(64)]
+            .copy_from_slice(&head_bytes[..head_bytes.len().min(64)]);
         payload.extend_from_slice(&buf[..n]);
 
         let app_data = TaskMessage {
@@ -3154,58 +3830,59 @@ async fn install_single_hap(
     }
 
     // Step 4: Wait for daemon install result (AppFinish).
+    // Transfer completion (all bytes streamed) is reported as "installing"
+    // above; only classify_install_output(Success) below completes the
+    // install. Every other ending stays an error, never success.
     info!("App data sent, waiting for daemon install result...");
     crate::report_install_progress(progress_path, "installing", base + offset, total);
-    let timeout = tokio::time::Duration::from_secs(120);
-    let install_result = tokio::time::timeout(timeout, async {
-        loop {
-            match rx.recv().await {
-                Some(task) => match task.command {
-                    HdcCommand::AppFinish => {
-                        if task.payload.len() >= 2 {
-                            let mode = task.payload[0];
-                            // Official daemon bug: exitStatus is actually a bool result (true=success=1),
-                            // but AsyncInstallFinish checks `exitStatus == 0`. So payload[1]=0 means success.
-                            let msg = String::from_utf8_lossy(&task.payload[2..]);
-                            let result = app_install_succeeded(task.payload[1], &msg);
-                            return (mode, result, msg.to_string());
-                        } else {
-                            return (0, false, "Invalid AppFinish payload".to_string());
-                        }
-                    }
-                    HdcCommand::KernelEcho | HdcCommand::KernelEchoRaw => {
-                        let msg = String::from_utf8_lossy(&task.payload);
-                        tcp_map.send_channel_message(channel_id, msg.as_bytes()).await.ok();
-                    }
-                    HdcCommand::KernelChannelClose => {
-                        return (0, false, "Channel closed".to_string());
-                    }
-                    other => {
-                        debug!("unexpected command during app install: {:?}", other);
-                    }
-                },
-                None => return (0, false, "Response channel closed".to_string()),
-            }
-        }
-    }).await;
+    let (mode, outcome, msg) = await_install_outcome(
+        rx,
+        tcp_map,
+        channel_id,
+        tokio::time::Duration::from_secs(120),
+    )
+    .await?;
 
-    match install_result {
-        Ok((mode, result, msg)) => {
-            if result {
-                tcp_map.send_channel_message(channel_id, msg.as_bytes()).await?;
-                tcp_map.send_channel_message(channel_id, format!("AppMod finish: {}\r\n", file_name).as_bytes()).await?;
-            } else {
-                let mode_str = match mode {
-                    1 => "install",
-                    2 => "uninstall",
-                    3 => "sideload",
-                    _ => "unknown",
-                };
-                return Err(Error::new(ErrorKind::Other, format!("[Fail]App {mode_str} failed: {msg}")));
-            }
+    match outcome {
+        InstallOutcome::Success => {
+            tcp_map
+                .send_channel_message(channel_id, msg.as_bytes())
+                .await?;
+            tcp_map
+                .send_channel_message(
+                    channel_id,
+                    format!("AppMod finish: {}\r\n", file_name).as_bytes(),
+                )
+                .await?;
         }
-        Err(_) => {
-            return Err(Error::new(ErrorKind::TimedOut, "Timeout waiting for app install result"));
+        InstallOutcome::Failed => {
+            let mode_str = match mode {
+                1 => "install",
+                2 => "uninstall",
+                3 => "sideload",
+                _ => "unknown",
+            };
+            return Err(Error::new(
+                ErrorKind::Other,
+                format!("[Fail]App {mode_str} failed: {msg}"),
+            ));
+        }
+        InstallOutcome::Unknown => {
+            let mode_str = match mode {
+                1 => "install",
+                2 => "uninstall",
+                3 => "sideload",
+                _ => "unknown",
+            };
+            let detail = if msg.trim().is_empty() {
+                "设备没有返回安装结果".to_string()
+            } else {
+                msg
+            };
+            return Err(Error::new(
+                ErrorKind::Other,
+                format!("[Unknown]App {mode_str} 结果未知（仅传输完成，未收到成功回执）: {detail}"),
+            ));
         }
     }
 
@@ -3225,7 +3902,9 @@ async fn handle_server_flashd(
     params: &[String],
 ) -> io::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let result = async {
         match cmd {
@@ -3233,7 +3912,11 @@ async fn handle_server_flashd(
                 let is_update = cmd == HdcCommand::FlashdUpdateInit;
                 let (local_path, _force) = parse_flashd_file_args(params, is_update)?;
                 validate_flashd_file(&local_path)?;
-                let function_name = if is_update { "flashd_update" } else { "flashd_flash" };
+                let function_name = if is_update {
+                    "flashd_update"
+                } else {
+                    "flashd_flash"
+                };
 
                 let metadata = tokio::fs::metadata(&local_path).await.map_err(|e| {
                     Error::new(ErrorKind::NotFound, format!("Flashd file not found: {e}"))
@@ -3272,9 +3955,13 @@ async fn handle_server_flashd(
                 send_to_session(tcp_map, usb_map, session_id, &concat_pack(&flashd_check)).await?;
 
                 // Wait for FlashdBegin
-                let _begin = wait_flashd_response(&mut rx, HdcCommand::FlashdBegin, channel_id, 15).await?;
+                let _begin =
+                    wait_flashd_response(&mut rx, HdcCommand::FlashdBegin, channel_id, 15).await?;
 
-                tcp_map.send_channel_message(channel_id, b"\rProcessing: 0%").await.ok();
+                tcp_map
+                    .send_channel_message(channel_id, b"\rProcessing: 0%")
+                    .await
+                    .ok();
 
                 // Stream file data
                 let chunk_size = MAX_SIZE_IOBUF - 64;
@@ -3295,7 +3982,8 @@ async fn handle_server_flashd(
                     };
                     let head_bytes = payload_head.serialize();
                     let mut payload = vec![0u8; 64];
-                    payload[..head_bytes.len().min(64)].copy_from_slice(&head_bytes[..head_bytes.len().min(64)]);
+                    payload[..head_bytes.len().min(64)]
+                        .copy_from_slice(&head_bytes[..head_bytes.len().min(64)]);
                     payload.extend_from_slice(&buf[..n]);
 
                     let data_msg = TaskMessage {
@@ -3312,7 +4000,10 @@ async fn handle_server_flashd(
                     };
                     if percent != last_percent {
                         let s = format!("\rProcessing: {}%", percent);
-                        tcp_map.send_channel_message(channel_id, s.as_bytes()).await.ok();
+                        tcp_map
+                            .send_channel_message(channel_id, s.as_bytes())
+                            .await
+                            .ok();
                         last_percent = percent;
                     }
                 }
@@ -3341,15 +4032,21 @@ async fn handle_server_flashd(
         }
         maybe_end_channel(tcp_map, channel_id).await;
         Ok(())
-    }.await;
+    }
+    .await;
 
-    usb_map.unregister_response_channel(session_id, channel_id).await;
+    usb_map
+        .unregister_response_channel(session_id, channel_id)
+        .await;
     result
 }
 
 fn parse_flashd_file_args(params: &[String], is_update: bool) -> io::Result<(String, bool)> {
     if params.is_empty() {
-        return Err(Error::new(ErrorKind::InvalidInput, "Missing flashd command"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Missing flashd command",
+        ));
     }
     let args = &params[1..];
     let min_count = if is_update { 1usize } else { 2usize };
@@ -3359,7 +4056,10 @@ fn parse_flashd_file_args(params: &[String], is_update: bool) -> io::Result<(Str
     if args.len() != count || args.len() <= file_index {
         return Err(Error::new(
             ErrorKind::InvalidInput,
-            format!("Invalid flashd {} arguments", if is_update { "update" } else { "flash" }),
+            format!(
+                "Invalid flashd {} arguments",
+                if is_update { "update" } else { "flash" }
+            ),
         ));
     }
     if has_force {
@@ -3408,8 +4108,18 @@ async fn wait_flashd_response(
                     format!("Expected {:?}, got {:?}", expected, task.command),
                 ));
             }
-            Ok(None) => return Err(Error::new(ErrorKind::ConnectionAborted, "Response channel closed")),
-            Err(_) => return Err(Error::new(ErrorKind::TimedOut, format!("Timeout waiting for {:?}", expected))),
+            Ok(None) => {
+                return Err(Error::new(
+                    ErrorKind::ConnectionAborted,
+                    "Response channel closed",
+                ))
+            }
+            Err(_) => {
+                return Err(Error::new(
+                    ErrorKind::TimedOut,
+                    format!("Timeout waiting for {:?}", expected),
+                ))
+            }
         }
     }
 }
@@ -3438,7 +4148,10 @@ async fn wait_flashd_finish(
                                     } else {
                                         format!("\r\n{}\r\n", info)
                                     };
-                                    tcp_map.send_channel_message(channel_id, out.as_bytes()).await.ok();
+                                    tcp_map
+                                        .send_channel_message(channel_id, out.as_bytes())
+                                        .await
+                                        .ok();
                                     return Ok(());
                                 } else {
                                     return Err(Error::new(
@@ -3447,19 +4160,28 @@ async fn wait_flashd_finish(
                                     ));
                                 }
                             } else {
-                                return Err(Error::new(ErrorKind::InvalidData, "Invalid FlashdFinish payload"));
+                                return Err(Error::new(
+                                    ErrorKind::InvalidData,
+                                    "Invalid FlashdFinish payload",
+                                ));
                             }
                         }
                         HdcCommand::FlashdProgress => {
                             if !task.payload.is_empty() {
                                 let pct = task.payload[0];
                                 let s = format!("\rProcessing: {}%", pct);
-                                tcp_map.send_channel_message(channel_id, s.as_bytes()).await.ok();
+                                tcp_map
+                                    .send_channel_message(channel_id, s.as_bytes())
+                                    .await
+                                    .ok();
                             }
                         }
                         HdcCommand::KernelEcho | HdcCommand::KernelEchoRaw => {
                             let msg = String::from_utf8_lossy(&task.payload);
-                            tcp_map.send_channel_message(channel_id, msg.as_bytes()).await.ok();
+                            tcp_map
+                                .send_channel_message(channel_id, msg.as_bytes())
+                                .await
+                                .ok();
                         }
                         HdcCommand::KernelChannelClose => {
                             return Err(Error::new(ErrorKind::ConnectionAborted, "Channel closed"));
@@ -3467,7 +4189,12 @@ async fn wait_flashd_finish(
                         _ => {}
                     }
                 }
-                None => return Err(Error::new(ErrorKind::ConnectionAborted, "Response channel closed")),
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::ConnectionAborted,
+                        "Response channel closed",
+                    ))
+                }
             }
         }
     })
@@ -3476,7 +4203,10 @@ async fn wait_flashd_finish(
     match res {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(Error::new(ErrorKind::TimedOut, "Timeout waiting for FlashdFinish")),
+        Err(_) => Err(Error::new(
+            ErrorKind::TimedOut,
+            "Timeout waiting for FlashdFinish",
+        )),
     }
 }
 
@@ -3487,14 +4217,20 @@ async fn wait_flashd_finish(
 fn parse_forward_port(spec: &str) -> io::Result<u16> {
     let parts: Vec<&str> = spec.splitn(2, ':').collect();
     if parts.len() != 2 {
-        return Err(Error::new(ErrorKind::InvalidInput, "Invalid forward spec, expected proto:port"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid forward spec, expected proto:port",
+        ));
     }
     if parts[0] != "tcp" {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("Host only supports tcp: forward spec, got {}", parts[0])));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("Host only supports tcp: forward spec, got {}", parts[0]),
+        ));
     }
-    parts[1].parse::<u16>().map_err(|e| {
-        Error::new(ErrorKind::InvalidInput, format!("Invalid port number: {e}"))
-    })
+    parts[1]
+        .parse::<u16>()
+        .map_err(|e| Error::new(ErrorKind::InvalidInput, format!("Invalid port number: {e}")))
 }
 
 async fn send_forward_check_result(
@@ -3512,7 +4248,9 @@ async fn send_forward_check_result(
         command: HdcCommand::ForwardCheckResult,
         payload,
     };
-    usb_map.send_to_session(session_id, &concat_pack(&msg)).await
+    usb_map
+        .send_to_session(session_id, &concat_pack(&msg))
+        .await
 }
 
 async fn handle_server_forward(
@@ -3525,14 +4263,20 @@ async fn handle_server_forward(
     params: &[String],
 ) -> io::Result<()> {
     if params.len() < 3 {
-        return Err(Error::new(ErrorKind::InvalidInput, "Invalid forward parameters. Usage: fport tcp:local tcp:remote|ark:pid@bundle|jdwp:pid"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid forward parameters. Usage: fport tcp:local tcp:remote|ark:pid@bundle|jdwp:pid",
+        ));
     }
 
     let local_spec = params[1].clone();
     let remote_spec = params[2].clone();
 
     if !local_spec.starts_with("tcp:") {
-        return Err(Error::new(ErrorKind::InvalidInput, "Local forward node must be tcp:<port>"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Local forward node must be tcp:<port>",
+        ));
     }
     let local_port = parse_forward_port(&local_spec)?;
 
@@ -3547,8 +4291,10 @@ async fn handle_server_forward(
         || remote_spec.starts_with("localfilesystem:")
         || remote_spec.starts_with("dev:");
     if !remote_is_known {
-        return Err(Error::new(ErrorKind::InvalidInput,
-            format!("Unsupported remote forward node: {remote_spec}")));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("Unsupported remote forward node: {remote_spec}"),
+        ));
     }
 
     info!("Starting forward: local {local_spec} -> remote {remote_spec}");
@@ -3557,7 +4303,9 @@ async fn handle_server_forward(
     // the daemon's replies. The daemon may reply on the original channel or on the
     // forward context id, so register both.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx.clone()).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx.clone())
+        .await;
 
     // For ark:/jdwp: debugger forwards, this daemon build only works with the
     // ForwardInit flow plus a follow-up ForwardCheck. The textbook ForwardCheck-first
@@ -3657,11 +4405,16 @@ async fn handle_server_forward(
                     match task.command {
                         HdcCommand::ForwardCheck => {
                             if task.payload.len() < 4 + 8 + 1 {
-                                return Err(Error::new(ErrorKind::InvalidData,
-                                    "ForwardCheck payload too short"));
+                                return Err(Error::new(
+                                    ErrorKind::InvalidData,
+                                    "ForwardCheck payload too short",
+                                ));
                             }
                             let ctx_id = u32::from_be_bytes([
-                                task.payload[0], task.payload[1], task.payload[2], task.payload[3],
+                                task.payload[0],
+                                task.payload[1],
+                                task.payload[2],
+                                task.payload[3],
                             ]);
                             let spec_start = 4 + 8;
                             let spec_end = task.payload[spec_start..]
@@ -3675,26 +4428,41 @@ async fn handle_server_forward(
                             return Ok((ctx_id, daemon_remote_spec));
                         }
                         HdcCommand::KernelChannelClose => {
-                            return Err(Error::new(ErrorKind::ConnectionAborted,
-                                "Channel closed by daemon during forward setup"));
+                            return Err(Error::new(
+                                ErrorKind::ConnectionAborted,
+                                "Channel closed by daemon during forward setup",
+                            ));
                         }
                         _ => continue,
                     }
                 }
-                Err(Error::new(ErrorKind::ConnectionAborted,
-                    "Response channel closed while waiting for ForwardCheck"))
-            }).await.map_err(|_| Error::new(ErrorKind::TimedOut,
-                "Timeout waiting for ForwardCheck from daemon"))??;
+                Err(Error::new(
+                    ErrorKind::ConnectionAborted,
+                    "Response channel closed while waiting for ForwardCheck",
+                ))
+            })
+            .await
+            .map_err(|_| {
+                Error::new(
+                    ErrorKind::TimedOut,
+                    "Timeout waiting for ForwardCheck from daemon",
+                )
+            })??;
 
             info!("ForwardCheck received: ctx_id={ctx_id}, remote_spec={daemon_remote_spec}");
 
             let listen_ip = get_forward_listen_ip();
             let bind_result = TcpListener::bind(format!("{listen_ip}:{local_port}")).await;
             if let Err(ref e) = bind_result {
-                let _ = send_forward_check_result(usb_map, session_id, channel_id, ctx_id, false).await;
-                usb_map.unregister_response_channel(session_id, channel_id).await;
-                return Err(Error::new(ErrorKind::AddrInUse,
-                    format!("Failed to bind {listen_ip}:{local_port}: {e}")));
+                let _ =
+                    send_forward_check_result(usb_map, session_id, channel_id, ctx_id, false).await;
+                usb_map
+                    .unregister_response_channel(session_id, channel_id)
+                    .await;
+                return Err(Error::new(
+                    ErrorKind::AddrInUse,
+                    format!("Failed to bind {listen_ip}:{local_port}: {e}"),
+                ));
             }
             let listener = bind_result.unwrap();
 
@@ -3718,7 +4486,9 @@ async fn handle_server_forward(
                         _ => continue,
                     }
                 }
-            }).await.ok();
+            })
+            .await
+            .ok();
 
             // Follow-up ForwardCheck to trigger SetupArkPoint/SetupJdwpPoint on the
             // existing forward task. This daemon build creates a TCP master for
@@ -3726,7 +4496,8 @@ async fn handle_server_forward(
             // to a real debugger channel.
             let mut check_payload = vec![0u8; 4 + 8 + daemon_remote_spec.len() + 1];
             check_payload[..4].copy_from_slice(&ctx_id.to_be_bytes());
-            check_payload[12..12 + daemon_remote_spec.len()].copy_from_slice(daemon_remote_spec.as_bytes());
+            check_payload[12..12 + daemon_remote_spec.len()]
+                .copy_from_slice(daemon_remote_spec.as_bytes());
             let check_msg = TaskMessage {
                 channel_id,
                 command: HdcCommand::ForwardCheck,
@@ -3742,7 +4513,10 @@ async fn handle_server_forward(
                         HdcCommand::ForwardCheckResult => {
                             if task.payload.len() >= 5 {
                                 let resp_ctx_id = u32::from_be_bytes([
-                                    task.payload[0], task.payload[1], task.payload[2], task.payload[3],
+                                    task.payload[0],
+                                    task.payload[1],
+                                    task.payload[2],
+                                    task.payload[3],
                                 ]);
                                 let ok = task.payload[4] != 0;
                                 if resp_ctx_id == ctx_id {
@@ -3755,14 +4529,17 @@ async fn handle_server_forward(
                     }
                 }
                 None
-            }).await;
+            })
+            .await;
             match result {
                 Ok(Some(true)) => info!("Follow-up ForwardCheckResult OK: ctx_id={ctx_id}"),
                 Ok(Some(false)) => warn!("Follow-up ForwardCheckResult rejected: ctx_id={ctx_id}"),
                 _ => warn!("Follow-up ForwardCheck timed out: ctx_id={ctx_id}"),
             }
 
-            tcp_map.send_channel_message(channel_id, b"Forwardport result:OK\r\n").await?;
+            tcp_map
+                .send_channel_message(channel_id, b"Forwardport result:OK\r\n")
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
 
             (listener, ctx_id, daemon_remote_spec)
@@ -3788,11 +4565,16 @@ async fn handle_server_forward(
                     match task.command {
                         HdcCommand::ForwardCheck => {
                             if task.payload.len() < 4 + 8 + 1 {
-                                return Err(Error::new(ErrorKind::InvalidData,
-                                    "ForwardCheck payload too short"));
+                                return Err(Error::new(
+                                    ErrorKind::InvalidData,
+                                    "ForwardCheck payload too short",
+                                ));
                             }
                             let ctx_id = u32::from_be_bytes([
-                                task.payload[0], task.payload[1], task.payload[2], task.payload[3],
+                                task.payload[0],
+                                task.payload[1],
+                                task.payload[2],
+                                task.payload[3],
                             ]);
                             let spec_start = 4 + 8;
                             let spec_end = task.payload[spec_start..]
@@ -3806,26 +4588,41 @@ async fn handle_server_forward(
                             return Ok((ctx_id, daemon_remote_spec));
                         }
                         HdcCommand::KernelChannelClose => {
-                            return Err(Error::new(ErrorKind::ConnectionAborted,
-                                "Channel closed by daemon during forward setup"));
+                            return Err(Error::new(
+                                ErrorKind::ConnectionAborted,
+                                "Channel closed by daemon during forward setup",
+                            ));
                         }
                         _ => continue,
                     }
                 }
-                Err(Error::new(ErrorKind::ConnectionAborted,
-                    "Response channel closed while waiting for ForwardCheck"))
-            }).await.map_err(|_| Error::new(ErrorKind::TimedOut,
-                "Timeout waiting for ForwardCheck from daemon"))??;
+                Err(Error::new(
+                    ErrorKind::ConnectionAborted,
+                    "Response channel closed while waiting for ForwardCheck",
+                ))
+            })
+            .await
+            .map_err(|_| {
+                Error::new(
+                    ErrorKind::TimedOut,
+                    "Timeout waiting for ForwardCheck from daemon",
+                )
+            })??;
 
             info!("ForwardCheck received (fallback): ctx_id={ctx_id}, remote_spec={daemon_remote_spec}");
 
             let listen_ip = get_forward_listen_ip();
             let bind_result = TcpListener::bind(format!("{listen_ip}:{local_port}")).await;
             if let Err(ref e) = bind_result {
-                let _ = send_forward_check_result(usb_map, session_id, channel_id, ctx_id, false).await;
-                usb_map.unregister_response_channel(session_id, channel_id).await;
-                return Err(Error::new(ErrorKind::AddrInUse,
-                    format!("Failed to bind {listen_ip}:{local_port}: {e}")));
+                let _ =
+                    send_forward_check_result(usb_map, session_id, channel_id, ctx_id, false).await;
+                usb_map
+                    .unregister_response_channel(session_id, channel_id)
+                    .await;
+                return Err(Error::new(
+                    ErrorKind::AddrInUse,
+                    format!("Failed to bind {listen_ip}:{local_port}: {e}"),
+                ));
             }
             let listener = bind_result.unwrap();
 
@@ -3849,9 +4646,13 @@ async fn handle_server_forward(
                         _ => continue,
                     }
                 }
-            }).await.ok();
+            })
+            .await
+            .ok();
 
-            tcp_map.send_channel_message(channel_id, b"Forwardport result:OK\r\n").await?;
+            tcp_map
+                .send_channel_message(channel_id, b"Forwardport result:OK\r\n")
+                .await?;
             maybe_end_channel(tcp_map, channel_id).await;
 
             (listener, ctx_id, daemon_remote_spec)
@@ -3873,18 +4674,25 @@ async fn handle_server_forward(
                 | HdcCommand::ForwardFreeContext => {
                     if task.payload.len() >= 4 {
                         let forward_id = u32::from_be_bytes([
-                            task.payload[0], task.payload[1], task.payload[2], task.payload[3],
+                            task.payload[0],
+                            task.payload[1],
+                            task.payload[2],
+                            task.payload[3],
                         ]);
                         match task.command {
                             HdcCommand::ForwardData => {
                                 let data = task.payload[4..].to_vec();
-                                if let Some(sender) = forward_conns_disp.lock().await.get(&forward_id) {
+                                if let Some(sender) =
+                                    forward_conns_disp.lock().await.get(&forward_id)
+                                {
                                     let _ = sender.send(data);
                                 }
                             }
                             HdcCommand::ForwardActiveMaster => {
                                 // Empty vec signals activation.
-                                if let Some(sender) = forward_conns_disp.lock().await.get(&forward_id) {
+                                if let Some(sender) =
+                                    forward_conns_disp.lock().await.get(&forward_id)
+                                {
                                     let _ = sender.send(vec![]);
                                 }
                             }
@@ -3911,8 +4719,12 @@ async fn handle_server_forward(
                     let usb_map_inner = usb_map_clone.clone();
                     let forward_conns_inner = forward_conns.clone();
                     tokio::spawn(run_forward_bridge(
-                        stream, usb_map_inner, session_id, channel_id,
-                        remote_spec_clone.clone(), forward_conns_inner,
+                        stream,
+                        usb_map_inner,
+                        session_id,
+                        channel_id,
+                        remote_spec_clone.clone(),
+                        forward_conns_inner,
                     ));
                 }
                 Err(e) => {
@@ -3978,7 +4790,8 @@ async fn run_forward_bridge(
             }
         }
         false
-    }).await;
+    })
+    .await;
 
     if active != Ok(true) {
         warn!("ForwardActiveMaster timeout or failed for forward_id={forward_id}");
@@ -4005,7 +4818,11 @@ async fn run_forward_bridge(
                         payload,
                     };
                     let data = concat_pack(&msg);
-                    if usb_map_for_send.send_to_session(session_id, &data).await.is_err() {
+                    if usb_map_for_send
+                        .send_to_session(session_id, &data)
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -4054,11 +4871,14 @@ async fn handle_server_rport(
     params: &[String],
 ) -> io::Result<()> {
     if params.len() < 3 {
-        return Err(Error::new(ErrorKind::InvalidInput, "Invalid rport parameters. Usage: rport tcp:remote tcp:local"));
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid rport parameters. Usage: rport tcp:remote tcp:local",
+        ));
     }
 
     let remote_spec = params[1].clone(); // daemon listens here (e.g. "tcp:8080")
-    let local_spec = params[2].clone();  // host connects here (e.g. "tcp:18080")
+    let local_spec = params[2].clone(); // host connects here (e.g. "tcp:18080")
 
     // Verify local_spec is a valid tcp port (host side must be tcp)
     let _local_port = parse_forward_port(&local_spec)?;
@@ -4067,7 +4887,9 @@ async fn handle_server_rport(
 
     // Step 1: Send ForwardInit to daemon so daemon becomes master (listens on remote)
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TaskMessage>();
-    usb_map.register_response_channel(session_id, channel_id, tx).await;
+    usb_map
+        .register_response_channel(session_id, channel_id, tx)
+        .await;
 
     let result = async {
         // rport protocol:
@@ -4163,7 +4985,9 @@ async fn handle_server_rport(
     }.await;
 
     if result.is_err() {
-        usb_map.unregister_response_channel(session_id, channel_id).await;
+        usb_map
+            .unregister_response_channel(session_id, channel_id)
+            .await;
         return result;
     }
 
@@ -4181,7 +5005,8 @@ async fn handle_server_rport(
 
     // Step 2: Start central dispatcher
     // Central dispatcher receives ForwardActiveSlave (daemon connected), ForwardData, ForwardFreeContext
-    let forward_conns: Arc<Mutex<HashMap<u32, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let forward_conns: Arc<Mutex<HashMap<u32, tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let forward_conns_disp = forward_conns.clone();
     let usb_map_disp = usb_map.clone();
     let tcp_map_disp = tcp_map.clone();
@@ -4194,7 +5019,10 @@ async fn handle_server_rport(
                     // Payload: 4B forward_id + 8B param_bits + local_spec + null
                     if task.payload.len() >= 4 + 8 + 1 {
                         let forward_id = u32::from_be_bytes([
-                            task.payload[0], task.payload[1], task.payload[2], task.payload[3]
+                            task.payload[0],
+                            task.payload[1],
+                            task.payload[2],
+                            task.payload[3],
                         ]);
                         let local_spec = String::from_utf8_lossy(&task.payload[12..])
                             .trim_end_matches('\0')
@@ -4203,7 +5031,9 @@ async fn handle_server_rport(
                         // Try to connect to local port to verify it's reachable
                         let flag: u8 = match parse_forward_port(&local_spec) {
                             Ok(port) => {
-                                match tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await {
+                                match tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
+                                    .await
+                                {
                                     Ok(_) => 1,
                                     Err(e) => {
                                         warn!("Rport ForwardCheck: local port {port} not reachable: {e}");
@@ -4225,7 +5055,13 @@ async fn handle_server_rport(
                             command: HdcCommand::ForwardCheckResult,
                             payload: result_payload,
                         };
-                        let _ = send_to_session(&tcp_map_disp, &usb_map_disp, session_id, &concat_pack(&result_msg)).await;
+                        let _ = send_to_session(
+                            &tcp_map_disp,
+                            &usb_map_disp,
+                            session_id,
+                            &concat_pack(&result_msg),
+                        )
+                        .await;
                     }
                 }
                 HdcCommand::ForwardActiveSlave => {
@@ -4233,7 +5069,10 @@ async fn handle_server_rport(
                     // Payload: 4B forward_id + 8B param_bits + local_spec + null
                     if task.payload.len() >= 4 + 8 + 1 {
                         let forward_id = u32::from_be_bytes([
-                            task.payload[0], task.payload[1], task.payload[2], task.payload[3]
+                            task.payload[0],
+                            task.payload[1],
+                            task.payload[2],
+                            task.payload[3],
                         ]);
                         // Extract local_spec from payload[12..] (null-terminated string)
                         let local_spec = String::from_utf8_lossy(&task.payload[12..])
@@ -4244,19 +5083,30 @@ async fn handle_server_rport(
                         let tcp_map_inner = tcp_map_disp.clone();
                         let forward_conns_inner = forward_conns_disp.clone();
                         tokio::spawn(run_rport_bridge(
-                            forward_id, local_spec, tcp_map_inner, usb_map_inner, session_id, channel_id, forward_conns_inner
+                            forward_id,
+                            local_spec,
+                            tcp_map_inner,
+                            usb_map_inner,
+                            session_id,
+                            channel_id,
+                            forward_conns_inner,
                         ));
                     }
                 }
                 HdcCommand::ForwardData | HdcCommand::ForwardFreeContext => {
                     if task.payload.len() >= 4 {
                         let forward_id = u32::from_be_bytes([
-                            task.payload[0], task.payload[1], task.payload[2], task.payload[3]
+                            task.payload[0],
+                            task.payload[1],
+                            task.payload[2],
+                            task.payload[3],
                         ]);
                         match task.command {
                             HdcCommand::ForwardData => {
                                 let data = task.payload[4..].to_vec();
-                                if let Some(sender) = forward_conns_disp.lock().await.get(&forward_id) {
+                                if let Some(sender) =
+                                    forward_conns_disp.lock().await.get(&forward_id)
+                                {
                                     let _ = sender.send(data);
                                 }
                             }
@@ -4321,7 +5171,8 @@ async fn run_rport_bridge(
         command: HdcCommand::ForwardActiveMaster,
         payload: master_payload,
     };
-    if let Err(e) = send_to_session(&tcp_map, &usb_map, session_id, &concat_pack(&master_msg)).await {
+    if let Err(e) = send_to_session(&tcp_map, &usb_map, session_id, &concat_pack(&master_msg)).await
+    {
         warn!("Failed to send ForwardActiveMaster for rport forward_id={forward_id}: {e}");
         forward_conns.lock().await.remove(&forward_id);
         return;
@@ -4347,7 +5198,10 @@ async fn run_rport_bridge(
                         payload,
                     };
                     let data = concat_pack(&msg);
-                    if send_to_session(&tcp_map_for_send, &usb_map_for_send, session_id, &data).await.is_err() {
+                    if send_to_session(&tcp_map_for_send, &usb_map_for_send, session_id, &data)
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -4407,13 +5261,18 @@ async fn process_usb_device_changes(
             );
 
             // Add to ConnectMap with Ready status initially
-            connect_map.put(dev.serial_number.clone(), DaemonInfo {
-                session_id: 0,
-                conn_type: ConnectType::Usb(format!("{}", dev.device_address)),
-                conn_status: ConnStatus::Ready,
-                dev_name: String::new(),
-                version: String::new(),
-            }).await;
+            connect_map
+                .put(
+                    dev.serial_number.clone(),
+                    DaemonInfo {
+                        session_id: 0,
+                        conn_type: ConnectType::Usb(format!("{}", dev.device_address)),
+                        conn_status: ConnStatus::Ready,
+                        dev_name: String::new(),
+                        version: String::new(),
+                    },
+                )
+                .await;
 
             // Start USB session in background
             let cm = connect_map.clone();
@@ -4432,7 +5291,12 @@ async fn process_usb_device_changes(
     }
 }
 
-async fn usb_device_monitor(connect_map: ConnectMap, tcp_map: TcpMap, usb_map: UsbMap, forward_map: ForwardMap) {
+async fn usb_device_monitor(
+    connect_map: ConnectMap,
+    tcp_map: TcpMap,
+    usb_map: UsbMap,
+    forward_map: ForwardMap,
+) {
     let known_devices = Arc::new(tokio::sync::Mutex::new(HashSet::new()));
 
     // Attempt to use libusb hotplug events; fall back to polling if unavailable.
@@ -4455,7 +5319,10 @@ async fn usb_device_monitor(connect_map: ConnectMap, tcp_map: TcpMap, usb_map: U
         }
     };
     #[cfg(not(target_os = "windows"))]
-    let (mut windows_rx, use_windows_hotplug): (Option<tokio::sync::mpsc::UnboundedReceiver<()>>, bool) = (None, false);
+    let (mut windows_rx, use_windows_hotplug): (
+        Option<tokio::sync::mpsc::UnboundedReceiver<()>>,
+        bool,
+    ) = (None, false);
 
     // Keep fallback poll at 2 s so that device plug/unplug is detected
     // quickly even if the native event listener misses an event.
@@ -4463,7 +5330,14 @@ async fn usb_device_monitor(connect_map: ConnectMap, tcp_map: TcpMap, usb_map: U
     let mut poll_timer = tokio::time::interval(poll_interval);
 
     loop {
-        process_usb_device_changes(&known_devices, &connect_map, &tcp_map, &usb_map, &forward_map).await;
+        process_usb_device_changes(
+            &known_devices,
+            &connect_map,
+            &tcp_map,
+            &usb_map,
+            &forward_map,
+        )
+        .await;
 
         if use_hotplug {
             tokio::select! {
@@ -4511,7 +5385,9 @@ async fn start_usb_session(
         Ok(conn) => conn,
         Err(e) => {
             error!("Failed to connect USB device {serial}: {e}");
-            connect_map.update_status(&serial, ConnStatus::Offline).await;
+            connect_map
+                .update_status(&serial, ConnStatus::Offline)
+                .await;
             return;
         }
     };
@@ -4528,7 +5404,9 @@ async fn start_usb_session(
     info!("Sending USB soft-reset for {serial}");
     if let Err(e) = crate::transfer::usb::send_usb_soft_reset(&*conn, bulk_out, 0).await {
         error!("USB soft-reset send failed for {serial}: {e}");
-        connect_map.update_status(&serial, ConnStatus::Offline).await;
+        connect_map
+            .update_status(&serial, ConnStatus::Offline)
+            .await;
         return;
     }
 
@@ -4543,7 +5421,12 @@ async fn start_usb_session(
             break;
         }
         let remaining = clear_timeout - elapsed;
-        match tokio::time::timeout(remaining, crate::transfer::usb::read_usb_drop(&*conn, bulk_in, 512)).await {
+        match tokio::time::timeout(
+            remaining,
+            crate::transfer::usb::read_usb_drop(&*conn, bulk_in, 512),
+        )
+        .await
+        {
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 drop_bytes += n;
@@ -4572,9 +5455,14 @@ async fn start_usb_session(
         command: HdcCommand::KernelHandshake,
         payload: handshake.serialize(),
     };
-    if let Err(e) = crate::transfer::usb::send_usb_message(&*conn, bulk_out, session_id, &msg, max_packet_size).await {
+    if let Err(e) =
+        crate::transfer::usb::send_usb_message(&*conn, bulk_out, session_id, &msg, max_packet_size)
+            .await
+    {
         error!("USB handshake send failed for {serial}: {e}");
-        connect_map.update_status(&serial, ConnStatus::Offline).await;
+        connect_map
+            .update_status(&serial, ConnStatus::Offline)
+            .await;
         return;
     }
     info!("USB initial handshake sent for {serial}, waiting for daemon response...");
@@ -4600,8 +5488,10 @@ async fn start_usb_session(
 
         let (resp_session_id, daemon_resp) = match tokio::time::timeout(
             recv_timeout,
-            crate::transfer::usb::recv_usb_message(&*conn, bulk_in)
-        ).await {
+            crate::transfer::usb::recv_usb_message(&*conn, bulk_in),
+        )
+        .await
+        {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
                 error!("USB auth recv failed for {serial}: {e}");
@@ -4618,7 +5508,10 @@ async fn start_usb_session(
         };
 
         if daemon_resp.command != HdcCommand::KernelHandshake {
-            warn!("Unexpected command during auth for {serial}: {:?}", daemon_resp.command);
+            warn!(
+                "Unexpected command during auth for {serial}: {:?}",
+                daemon_resp.command
+            );
             continue;
         }
 
@@ -4633,12 +5526,19 @@ async fn start_usb_session(
 
         // Update session_id from daemon response (daemon may assign a new session_id)
         if resp_session_id != 0 && resp_session_id != session_id {
-            info!("Updating session_id for {serial}: {} -> {resp_session_id}", session_id);
+            info!(
+                "Updating session_id for {serial}: {} -> {resp_session_id}",
+                session_id
+            );
             session_id = resp_session_id;
             handshake.session_id = session_id;
         }
 
-        info!("Daemon auth response for {serial}: auth_type={}, buf_len={}", daemon_hs.auth_type, daemon_hs.buf.len());
+        info!(
+            "Daemon auth response for {serial}: auth_type={}, buf_len={}",
+            daemon_hs.auth_type,
+            daemon_hs.buf.len()
+        );
 
         match daemon_hs.auth_type {
             x if x == AuthType::Ok as u8 => {
@@ -4666,7 +5566,15 @@ async fn start_usb_session(
                     command: HdcCommand::KernelHandshake,
                     payload: handshake.serialize(),
                 };
-                if let Err(e) = crate::transfer::usb::send_usb_message(&*conn, bulk_out, session_id, &msg, max_packet_size).await {
+                if let Err(e) = crate::transfer::usb::send_usb_message(
+                    &*conn,
+                    bulk_out,
+                    session_id,
+                    &msg,
+                    max_packet_size,
+                )
+                .await
+                {
                     error!("Failed to send public key for {serial}: {e}");
                     break false;
                 }
@@ -4690,7 +5598,15 @@ async fn start_usb_session(
                     command: HdcCommand::KernelHandshake,
                     payload: handshake.serialize(),
                 };
-                if let Err(e) = crate::transfer::usb::send_usb_message(&*conn, bulk_out, session_id, &msg, max_packet_size).await {
+                if let Err(e) = crate::transfer::usb::send_usb_message(
+                    &*conn,
+                    bulk_out,
+                    session_id,
+                    &msg,
+                    max_packet_size,
+                )
+                .await
+                {
                     error!("Failed to send signature for {serial}: {e}");
                     break false;
                 }
@@ -4708,7 +5624,9 @@ async fn start_usb_session(
     };
 
     if !auth_ok {
-        connect_map.update_status(&serial, ConnStatus::Offline).await;
+        connect_map
+            .update_status(&serial, ConnStatus::Offline)
+            .await;
         return;
     }
 
@@ -4717,13 +5635,18 @@ async fn start_usb_session(
         let tlv_map = parse_tlv(&last_daemon_buf);
         tlv_map.get("devname").cloned().unwrap_or_default()
     };
-    connect_map.put(serial.clone(), DaemonInfo {
-        session_id,
-        conn_type: ConnectType::Usb(serial.clone()),
-        conn_status: ConnStatus::Connected,
-        dev_name,
-        version: String::new(),
-    }).await;
+    connect_map
+        .put(
+            serial.clone(),
+            DaemonInfo {
+                session_id,
+                conn_type: ConnectType::Usb(serial.clone()),
+                conn_status: ConnStatus::Connected,
+                dev_name,
+                version: String::new(),
+            },
+        )
+        .await;
 
     // Create channel for sending data to USB
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
@@ -4735,7 +5658,15 @@ async fn start_usb_session(
     let writer_conn = conn.clone();
     let writer_task = tokio::spawn(async move {
         while let Some(payload) = rx.recv().await {
-            if let Err(e) = crate::transfer::usb::send_usb_raw(&*writer_conn, bulk_out, session_id, &payload, max_packet_size).await {
+            if let Err(e) = crate::transfer::usb::send_usb_raw(
+                &*writer_conn,
+                bulk_out,
+                session_id,
+                &payload,
+                max_packet_size,
+            )
+            .await
+            {
                 warn!("USB write error for {serial_for_writer}: {e}");
                 break;
             }
@@ -4749,7 +5680,8 @@ async fn start_usb_session(
     loop {
         match crate::transfer::usb::recv_usb_message(&*reader_conn, bulk_in).await {
             Ok((_resp_session_id, task)) => {
-                let payload_preview = String::from_utf8_lossy(&task.payload[..task.payload.len().min(100)]);
+                let payload_preview =
+                    String::from_utf8_lossy(&task.payload[..task.payload.len().min(100)]);
                 info!("USB recv for {serial_for_reader}: cmd={:?}, channel_id={}, payload_len={}, payload_preview='{}'",
                     task.command, task.channel_id, task.payload.len(), payload_preview.trim_end());
                 if task.command == HdcCommand::KernelHandshake {
@@ -4758,7 +5690,9 @@ async fn start_usb_session(
                         match daemon_hs.auth_type {
                             x if x == AuthType::Signature as u8 => {
                                 info!("Daemon sends post-auth signature challenge for {serial_for_reader}");
-                                if let Ok(signature) = crate::auth::rsa_sign_challenge(&daemon_hs.buf) {
+                                if let Ok(signature) =
+                                    crate::auth::rsa_sign_challenge(&daemon_hs.buf)
+                                {
                                     let mut reply_hs = SessionHandShake {
                                         banner: HANDSHAKE_MESSAGE.to_string(),
                                         auth_type: AuthType::Signature as u8,
@@ -4773,7 +5707,9 @@ async fn start_usb_session(
                                         payload: reply_hs.serialize(),
                                     };
                                     let reply_data = concat_pack(&reply_msg);
-                                    if let Err(e) = usb_map.send_to_session(session_id, &reply_data).await {
+                                    if let Err(e) =
+                                        usb_map.send_to_session(session_id, &reply_data).await
+                                    {
                                         warn!("Failed to send post-auth signature reply for {serial_for_reader}: {e}");
                                     } else {
                                         info!("Post-auth signature reply sent for {serial_for_reader}");
@@ -4788,7 +5724,10 @@ async fn start_usb_session(
                             }
                         }
                     }
-                } else if usb_map.route_response(session_id, task.channel_id, task.clone()).await {
+                } else if usb_map
+                    .route_response(session_id, task.channel_id, task.clone())
+                    .await
+                {
                     // Response was routed to a registered handler (file transfer, app install, shell, forward)
                     // Do not forward to TCP client
                 } else if task.command == HdcCommand::KernelEcho {
@@ -4802,7 +5741,9 @@ async fn start_usb_session(
                     };
                     let _ = tcp_map.send_channel_message(task.channel_id, payload).await;
                 } else if task.command == HdcCommand::KernelEchoRaw {
-                    let _ = tcp_map.send_channel_message(task.channel_id, &task.payload).await;
+                    let _ = tcp_map
+                        .send_channel_message(task.channel_id, &task.payload)
+                        .await;
                 } else if task.command == HdcCommand::KernelChannelClose {
                     // Official server sends KernelChannelClose as HDC protocol message which
                     // the client ignores. Since send_channel_message sends length-prefixed
@@ -4820,7 +5761,9 @@ async fn start_usb_session(
                         task.command, session_id, task.channel_id
                     );
                 } else {
-                    let _ = tcp_map.send_channel_message(task.channel_id, &task.payload).await;
+                    let _ = tcp_map
+                        .send_channel_message(task.channel_id, &task.payload)
+                        .await;
                 }
             }
             Err(e) => {
@@ -4852,59 +5795,112 @@ async fn start_usb_session(
 mod tests {
     #[tokio::test]
     async fn repeated_tcp_preflight_reuses_authenticated_socket_and_old_eof_cannot_erase_it() {
-        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address=listener.local_addr().unwrap().to_string();
-        let peer=TcpStream::connect(&address).await.unwrap();
-        let (_accepted,_)=listener.accept().await.unwrap();
-        let (_read,write)=peer.into_split();
-        let map=ConnectMap::new();let tcp=TcpMap::new();
-        tcp.start_session(42,write).await;
-        map.put(address.clone(),DaemonInfo{session_id:42,conn_type:ConnectType::Tcp,
-            conn_status:ConnStatus::Connected,dev_name:"phone".into(),version:String::new()}).await;
-        start_tcp_daemon_session(&address,&map,&tcp,&UsbMap::new(),7).await.unwrap();
-        assert!(tokio::time::timeout(Duration::from_millis(50),listener.accept()).await.is_err());
-        map.remove_session(&address,41).await;
-        assert_eq!(map.connected_session(&address).await,Some(42));
-        assert_eq!(map.keys().await,vec![address.clone()]);
-        map.remove_session(&address,42).await;assert!(map.keys().await.is_empty());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let peer = TcpStream::connect(&address).await.unwrap();
+        let (_accepted, _) = listener.accept().await.unwrap();
+        let (_read, write) = peer.into_split();
+        let map = ConnectMap::new();
+        let tcp = TcpMap::new();
+        tcp.start_session(42, write).await;
+        map.put(
+            address.clone(),
+            DaemonInfo {
+                session_id: 42,
+                conn_type: ConnectType::Tcp,
+                conn_status: ConnStatus::Connected,
+                dev_name: "phone".into(),
+                version: String::new(),
+            },
+        )
+        .await;
+        start_tcp_daemon_session(&address, &map, &tcp, &UsbMap::new(), 7)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+        map.remove_session(&address, 41).await;
+        assert_eq!(map.connected_session(&address).await, Some(42));
+        assert_eq!(map.keys().await, vec![address.clone()]);
+        map.remove_session(&address, 42).await;
+        assert!(map.keys().await.is_empty());
     }
     #[tokio::test]
     async fn file_send_waits_for_delayed_receiver_write_receipt() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let delayed = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            tx.send(TaskMessage { channel_id: 1, command: HdcCommand::FileFinish, payload: vec![1] }).unwrap();
+            tx.send(TaskMessage {
+                channel_id: 1,
+                command: HdcCommand::FileFinish,
+                payload: vec![1],
+            })
+            .unwrap();
         });
-        super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(100)).await.unwrap();
+        super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(100))
+            .await
+            .unwrap();
         delayed.await.unwrap();
     }
 
     #[tokio::test]
     async fn file_send_never_accepts_close_or_reader_ack_as_write_success() {
-        for (command, payload) in [(HdcCommand::KernelChannelClose, vec![]),
-            (HdcCommand::FileFinish, vec![0]), (HdcCommand::FileFinish, vec![])] {
+        for (command, payload) in [
+            (HdcCommand::KernelChannelClose, vec![]),
+            (HdcCommand::FileFinish, vec![0]),
+            (HdcCommand::FileFinish, vec![]),
+        ] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            tx.send(TaskMessage { channel_id: 1, command, payload }).unwrap();
-            assert!(super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(50)).await.is_err());
+            tx.send(TaskMessage {
+                channel_id: 1,
+                command,
+                payload,
+            })
+            .unwrap();
+            assert!(
+                super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(50))
+                    .await
+                    .is_err()
+            );
         }
     }
 
     #[tokio::test]
     async fn file_send_preserves_storage_errors_even_if_a_receipt_follows() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelEcho,
-            payload: b"\x00No space left on device".to_vec() }).unwrap();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::FileFinish, payload: vec![1] }).unwrap();
-        let error = super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(50)).await.unwrap_err();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::KernelEcho,
+            payload: b"\x00No space left on device".to_vec(),
+        })
+        .unwrap();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::FileFinish,
+            payload: vec![1],
+        })
+        .unwrap();
+        let error = super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(50))
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("No space left on device"));
     }
 
     #[tokio::test]
     async fn file_send_information_does_not_extend_write_deadline() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelEchoRaw,
-            payload: b"writing file".to_vec() }).unwrap();
-        let error = super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(5)).await.unwrap_err();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::KernelEchoRaw,
+            payload: b"writing file".to_vec(),
+        })
+        .unwrap();
+        let error = super::wait_for_file_write(&mut rx, std::time::Duration::from_millis(5))
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
@@ -4916,50 +5912,101 @@ mod tests {
             (HdcCommand::KernelWakeupSlavetask, vec![]),
             (HdcCommand::AppBegin, vec![]),
         ] {
-            tx.send(TaskMessage { channel_id: 1, command, payload }).unwrap();
+            tx.send(TaskMessage {
+                channel_id: 1,
+                command,
+                payload,
+            })
+            .unwrap();
         }
-        super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50)).await.unwrap();
+        super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn app_preparation_keeps_the_daemon_error_instead_of_a_protocol_label() {
         for command in [HdcCommand::KernelEcho, HdcCommand::KernelEchoRaw] {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut payload = if command == HdcCommand::KernelEcho { vec![0] } else { vec![] };
+            let mut payload = if command == HdcCommand::KernelEcho {
+                vec![0]
+            } else {
+                vec![]
+            };
             payload.extend_from_slice(b"CheckDir failed");
-            tx.send(TaskMessage { channel_id: 1, command, payload }).unwrap();
-            tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelChannelClose, payload: vec![] }).unwrap();
-            let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50)).await.unwrap_err();
-            assert_eq!(error.to_string(), "App transfer preparation failed: CheckDir failed");
+            tx.send(TaskMessage {
+                channel_id: 1,
+                command,
+                payload,
+            })
+            .unwrap();
+            tx.send(TaskMessage {
+                channel_id: 1,
+                command: HdcCommand::KernelChannelClose,
+                payload: vec![],
+            })
+            .unwrap();
+            let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "App transfer preparation failed: CheckDir failed"
+            );
         }
     }
 
     #[tokio::test]
     async fn app_preparation_authorization_rejection_is_preserved() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelEchoRaw,
-            payload: b"code:9568423 device is unauthorized".to_vec() }).unwrap();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::KernelEchoRaw,
+            payload: b"code:9568423 device is unauthorized".to_vec(),
+        })
+        .unwrap();
         drop(tx);
-        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50)).await.unwrap_err();
-        assert!(error.to_string().contains("code:9568423 device is unauthorized"));
+        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("code:9568423 device is unauthorized"));
     }
 
     #[tokio::test]
     async fn app_preparation_failure_cannot_be_hidden_by_a_later_begin() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelEcho,
-            payload: b"\x00Permission denied".to_vec() }).unwrap();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::AppBegin, payload: vec![] }).unwrap();
-        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50)).await.unwrap_err();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::KernelEcho,
+            payload: b"\x00Permission denied".to_vec(),
+        })
+        .unwrap();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::AppBegin,
+            payload: vec![],
+        })
+        .unwrap();
+        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(50))
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("Permission denied"));
     }
 
     #[tokio::test]
     async fn app_preparation_information_cannot_extend_the_deadline() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        tx.send(TaskMessage { channel_id: 1, command: HdcCommand::KernelEchoRaw,
-            payload: b"Still preparing".to_vec() }).unwrap();
-        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(5)).await.unwrap_err();
+        tx.send(TaskMessage {
+            channel_id: 1,
+            command: HdcCommand::KernelEchoRaw,
+            payload: b"Still preparing".to_vec(),
+        })
+        .unwrap();
+        let error = super::wait_for_app_begin(&mut rx, std::time::Duration::from_millis(5))
+            .await
+            .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("Still preparing"));
     }
@@ -4971,18 +6018,31 @@ mod tests {
         let server = tokio::spawn(async move {
             for _ in 0..3 {
                 let (stream, _) = listener.accept().await.unwrap();
-                handle_host_connection(stream, ConnectMap::new(), TcpMap::new(),
-                    UsbMap::new(), Arc::new(Mutex::new(HashMap::new())), false).await;
+                handle_host_connection(
+                    stream,
+                    ConnectMap::new(),
+                    TcpMap::new(),
+                    UsbMap::new(),
+                    Arc::new(Mutex::new(HashMap::new())),
+                    false,
+                )
+                .await;
             }
         });
         for _ in 0..3 {
             let parsed = crate::parser::parse_command(
-                ["hdc", "-p", "-s", &address, "list", "targets"].map(String::from).into_iter()).unwrap();
+                ["hdc", "-p", "-s", &address, "list", "targets"]
+                    .map(String::from)
+                    .into_iter(),
+            )
+            .unwrap();
             let mut client = crate::client::Client::new(&parsed).await.unwrap();
             // A standard client waits for server-hello; the previous auto-sniff
             // branch cannot deliver that hello until 800ms has elapsed.
-            tokio::time::timeout(std::time::Duration::from_millis(300),
-                client.handshake()).await.expect("loopback hello must not wait for an IDE").unwrap();
+            tokio::time::timeout(std::time::Duration::from_millis(300), client.handshake())
+                .await
+                .expect("loopback hello must not wait for an IDE")
+                .unwrap();
             client.execute_command().await.unwrap();
             assert!(!client.take_output().contains("[Fail]"));
         }
@@ -4992,14 +6052,263 @@ mod tests {
     #[test]
     fn install_result_uses_bm_response_instead_of_ambiguous_status_byte() {
         for status in [0, 1] {
-            assert!(super::app_install_succeeded(status, "install bundle successfully."));
-            assert!(!super::app_install_succeeded(status,
-                "error: failed to install bundle. code:9568320 error: no signature file."));
-            assert!(!super::app_install_succeeded(status,
-                "error: Failed to install the HAP because the device is unauthorized"));
+            assert!(super::app_install_succeeded(
+                status,
+                "install bundle successfully."
+            ));
+            assert!(!super::app_install_succeeded(
+                status,
+                "error: failed to install bundle. code:9568320 error: no signature file."
+            ));
+            assert!(!super::app_install_succeeded(
+                status,
+                "error: Failed to install the HAP because the device is unauthorized"
+            ));
             assert!(!super::app_install_succeeded(status, "AppMod finish"));
             assert!(!super::app_install_succeeded(status, ""));
         }
+    }
+
+    #[test]
+    fn install_outcome_requires_a_full_success_receipt_line() {
+        use super::InstallOutcome;
+        // Success: bm receipt as a full line, trailing period optional.
+        assert_eq!(
+            super::classify_install_output("install bundle successfully."),
+            InstallOutcome::Success
+        );
+        assert_eq!(
+            super::classify_install_output("\r\ninstall bundle successfully\r\n"),
+            InstallOutcome::Success
+        );
+        assert_eq!(
+            super::classify_install_output("Processing: 100%\r\ninstall bundle successfully.\r\n"),
+            InstallOutcome::Success
+        );
+        // A bare substring must never count: "unsuccessful" contains "success".
+        assert_eq!(
+            super::classify_install_output("install bundle unsuccessful"),
+            InstallOutcome::Unknown
+        );
+        // Transfer notes without the bm receipt are Unknown, not success.
+        for progress_only in [
+            "",
+            "   ",
+            "AppMod finish: app.hap",
+            "Processing: 50%",
+            "\u{1}Preparing transfer",
+        ] {
+            assert_eq!(
+                super::classify_install_output(progress_only),
+                InstallOutcome::Unknown,
+                "progress-only must be Unknown: {progress_only:?}"
+            );
+        }
+        // Explicit failures, even next to a stale success line.
+        for failure in [
+            "[Fail]install failed",
+            "error: failed to install bundle. code:9568320",
+            "Failure[ MSG_INSTALL_FAILED ]",
+            "install bundle successfully.\nerror: signature mismatch",
+            "HAP not installed: device unauthorized",
+        ] {
+            assert_eq!(
+                super::classify_install_output(failure),
+                InstallOutcome::Failed,
+                "must be Failed: {failure:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_finish_payload_without_receipt_is_unknown() {
+        use super::InstallOutcome;
+        // Short payload: no receipt at all.
+        assert_eq!(super::classify_app_finish(&[]).1, InstallOutcome::Unknown);
+        assert_eq!(super::classify_app_finish(&[1]).1, InstallOutcome::Unknown);
+        // Status byte alone never decides: empty text is Unknown.
+        for status in [0u8, 1u8] {
+            let (_, outcome, _) = super::classify_app_finish(&[1, status]);
+            assert_eq!(outcome, InstallOutcome::Unknown);
+        }
+        let mut ok = vec![1u8, 0u8];
+        ok.extend_from_slice(b"install bundle successfully.");
+        assert_eq!(super::classify_app_finish(&ok).1, InstallOutcome::Success);
+    }
+
+    #[test]
+    fn file_paths_keep_spaced_cjk_paren_long_names_and_reject_escape() {
+        let long_name = format!("{}（副本 2）.hap", "超长应用名".repeat(40));
+        let spaced = format!("/tmp/有谱 助手 (正式版 1)/{long_name}");
+        // Safe framing round-trips the spaced CJK name as ONE parameter.
+        let params = vec![
+            "file".to_string(),
+            "send".to_string(),
+            "-cwd".to_string(),
+            "/tmp".to_string(),
+            "有谱 助手 (正式版 1)/app.hap".to_string(),
+            "/data/local/tmp/yopu-1-2-3.hap".to_string(),
+        ];
+        let decoded = super::super::parser::decode_channel_params(
+            &super::super::parser::encode_params(&params),
+        );
+        assert_eq!(decoded, params);
+        let (local, remote) = super::resolve_file_paths(&decoded).unwrap();
+        assert_eq!(local, "/tmp/有谱 助手 (正式版 1)/app.hap");
+        assert_eq!(remote, "/data/local/tmp/yopu-1-2-3.hap");
+        // Absolute host paths are used as-is (no cwd prefix corruption).
+        let abs = vec![
+            "file".to_string(),
+            "send".to_string(),
+            "-cwd".to_string(),
+            "/tmp".to_string(),
+            spaced.clone(),
+            "/data/local/tmp/yopu-1-2-3.hap".to_string(),
+        ];
+        let (local, _) = super::resolve_file_paths(&abs).unwrap();
+        assert_eq!(local, spaced);
+        // Traversal, NUL and separator smuggling are rejected.
+        for bad in [
+            "../escape.hap".to_string(),
+            "sub/../../escape.hap".to_string(),
+            "a\x1fb.hap".to_string(),
+            "a\0b.hap".to_string(),
+        ] {
+            let params = vec![
+                "file".to_string(),
+                "send".to_string(),
+                bad,
+                "/data/local/tmp/x.hap".to_string(),
+            ];
+            assert!(
+                super::resolve_file_paths(&params).is_err(),
+                "must reject {params:?}"
+            );
+        }
+    }
+
+    fn install_frame_for_test(outcome_text: &str) -> super::TaskMessage {
+        let mut payload = vec![1u8, 0u8];
+        payload.extend_from_slice(outcome_text.as_bytes());
+        super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::AppFinish,
+            payload,
+        }
+    }
+
+    #[tokio::test]
+    async fn install_waiter_success_failure_and_mixed() {
+        use super::InstallOutcome;
+        // Success.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(install_frame_for_test("install bundle successfully."))
+            .unwrap();
+        let tcp = super::TcpMap::new();
+        let (_, outcome, _) =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(outcome, InstallOutcome::Success);
+        // Failure.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(install_frame_for_test("error: failed to install bundle."))
+            .unwrap();
+        let (_, outcome, _) =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(outcome, InstallOutcome::Failed);
+        // Mixed: failure marker next to a success line still fails.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(install_frame_for_test(
+            "install bundle successfully.\nerror: signature mismatch",
+        ))
+        .unwrap();
+        let (_, outcome, _) =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(outcome, InstallOutcome::Failed);
+        // Empty AppFinish text: Unknown error, never success.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(install_frame_for_test("")).unwrap();
+        let (_, outcome, _) =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(outcome, InstallOutcome::Unknown);
+    }
+
+    #[tokio::test]
+    async fn install_waiter_progress_only_early_close_partial_timeout_cancel() {
+        let tcp = super::TcpMap::new();
+        // Progress-only chatter then early close: Unknown.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::KernelEchoRaw,
+            payload: b"Processing: 50%".to_vec(),
+        })
+        .unwrap();
+        tx.send(super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::KernelChannelClose,
+            payload: vec![],
+        })
+        .unwrap();
+        let err = super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("[Unknown]"), "got: {err}");
+        // Partial transfer (data seen) then close without AppFinish: Unknown.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::AppData,
+            payload: vec![0u8; 64],
+        })
+        .unwrap();
+        tx.send(super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::KernelChannelClose,
+            payload: vec![],
+        })
+        .unwrap();
+        let err = super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("[Unknown]"), "got: {err}");
+        // Timeout with no reply at all: TimedOut carrying [Unknown].
+        let (_tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<super::TaskMessage>();
+        let err =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_millis(20))
+                .await
+                .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(err.to_string().contains("[Unknown]"), "got: {err}");
+        // Cancelled: sender dropped, channel gone before any receipt.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<super::TaskMessage>();
+        drop(tx);
+        let err = super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("[Unknown]"), "got: {err}");
+        // Progress chatter followed by the real receipt still succeeds.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(super::TaskMessage {
+            channel_id: 7,
+            command: super::HdcCommand::KernelEcho,
+            payload: b"\x01Processing: 90%".to_vec(),
+        })
+        .unwrap();
+        tx.send(install_frame_for_test("install bundle successfully."))
+            .unwrap();
+        let (_, outcome, _) =
+            super::await_install_outcome(&mut rx, &tcp, 7, std::time::Duration::from_secs(5))
+                .await
+                .unwrap();
+        assert_eq!(outcome, super::InstallOutcome::Success);
     }
     use super::*;
     use std::io::Write;
@@ -5028,7 +6337,8 @@ mod tests {
 
         let haps = extract_haps_from_app(app_path.to_str().unwrap(), &out_dir).unwrap();
         assert_eq!(haps.len(), 2);
-        let names: Vec<_> = haps.iter()
+        let names: Vec<_> = haps
+            .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
             .collect();
         assert_eq!(names, ["module-0.hap", "module-1.hap"]);

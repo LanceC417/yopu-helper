@@ -64,6 +64,12 @@ export interface AppStrings {
   importSigningDone: string;
   importSigningMissing: string;
   importSigningSelected: string;
+  signingSourceOnlineLabel: string;
+  signingSourceImportedLabel: string;
+  useOnlineKeepImported: string;
+  useImportedKeepOnline: string;
+  sourceSwitchedOnline: string;
+  sourceSwitchedImported: string;
   renewalDue: string;
   renewalExpired: string;
   renewalHintImported: string;
@@ -143,6 +149,21 @@ export interface AppStrings {
   logProfileCached: string;
   logSigning: string;
   logSigned: string;
+  targetStaleHint: string;
+  oauthAppIdHint: string;
+  legacyRebindTitle: string;
+  legacyRebindDescription: string;
+  legacyRebindIdentityLabel: string;
+  legacyRebindPreviousLabel: string;
+  legacyRebindSafetyNote: string;
+  legacyRebindAppIdLabel: string;
+  legacyRebindAppIdPlaceholder: string;
+  legacyRebindConfirm: string;
+  legacyRebindRequired: string;
+  legacyRebindFailed: string;
+  legacyRebindSuccess: string;
+  hapCopying: string;
+  hapVerifying: string;
 }
 
 const ZH: AppStrings = {
@@ -211,6 +232,12 @@ const ZH: AppStrings = {
   importSigningDone: '签名材料已导入',
   importSigningMissing: '请先选择 p12 与 p7b 文件并填写密码。',
   importSigningSelected: '已选择：{0}',
+  signingSourceOnlineLabel: '当前签名来源：在线自动申请',
+  signingSourceImportedLabel: '当前签名来源：使用导入的本地材料（离线）',
+  useOnlineKeepImported: '切回在线自动申请（保留导入材料）',
+  useImportedKeepOnline: '使用导入的本地材料（保留在线材料）',
+  sourceSwitchedOnline: '已切换到在线自动申请；导入材料仍然保留。',
+  sourceSwitchedImported: '已切换到导入的本地材料；在线材料仍然保留。',
   renewalDue: 'Profile 将在 {0} 天后过期，请及时续签。',
   renewalExpired: 'Profile 已过期，请续签后重新签名安装。',
   renewalHintImported: '已导入的 Profile 需要在设置中重新导入新的 p7b。',
@@ -290,6 +317,21 @@ const ZH: AppStrings = {
   logProfileCached: '复用已有调试 Profile',
   logSigning: '正在签名 {0}…',
   logSigned: '签名完成',
+  targetStaleHint: '输入地址已更改，请重新连接后再安装。',
+  oauthAppIdHint: 'OAuth 模式同样需要 AGC App ID，请先保存后再登录申请。',
+  legacyRebindTitle: '确认旧账号的应用归属',
+  legacyRebindDescription: '安全存储中的 Service Account 与旧版偏好记录的主体不一致，该旧账号的 App ID 归属尚未确认。请核对实际凭据主体，并输入它在 AGC 使用的应用 App ID。',
+  legacyRebindIdentityLabel: '安全存储中的实际 Service Account 主体',
+  legacyRebindPreviousLabel: '旧偏好记录的 App ID（仅供参考，不会自动提交）',
+  legacyRebindSafetyNote: '原凭据与签名材料均未被删除。确认只会把该实际账号绑定到你输入并核实的 AGC 应用。',
+  legacyRebindAppIdLabel: '该账号在 AGC 使用的应用 App ID',
+  legacyRebindAppIdPlaceholder: '请输入实际使用的 AGC App ID',
+  legacyRebindConfirm: '确认归属并恢复账号',
+  legacyRebindRequired: '请输入该 Service Account 实际使用的 AGC App ID。',
+  legacyRebindFailed: '确认失败，原凭据与签名材料均已保留；请核对 App ID 后重试。',
+  legacyRebindSuccess: '应用归属已确认，账号存储已恢复，可以继续使用签名功能。',
+  hapCopying: '正在复制 HAP，请稍候…',
+  hapVerifying: '正在校验 HAP…',
 };
 
 const EN: AppStrings = {
@@ -358,6 +400,12 @@ const EN: AppStrings = {
   importSigningDone: 'Signing materials imported',
   importSigningMissing: 'Choose both p12 and p7b files and enter the password first.',
   importSigningSelected: 'Selected: {0}',
+  signingSourceOnlineLabel: 'Current signing source: online provisioning',
+  signingSourceImportedLabel: 'Current signing source: imported local materials (offline)',
+  useOnlineKeepImported: 'Switch back to online provisioning (keep imported materials)',
+  useImportedKeepOnline: 'Use imported local materials (keep online materials)',
+  sourceSwitchedOnline: 'Switched to online provisioning. Imported materials are still kept.',
+  sourceSwitchedImported: 'Switched to imported local materials. Online materials are still kept.',
   renewalDue: 'Profile expires in {0} days. Renew it soon.',
   renewalExpired: 'Profile expired. Renew it before signing and installing again.',
   renewalHintImported: 'Re-import a new p7b in Settings to renew the imported Profile.',
@@ -437,6 +485,21 @@ const EN: AppStrings = {
   logProfileCached: 'Reusing existing debug Profile',
   logSigning: 'Signing {0}…',
   logSigned: 'Signing complete',
+  targetStaleHint: 'Address changed. Reconnect before installing.',
+  oauthAppIdHint: 'OAuth mode also requires the AGC App ID. Save it before signing in.',
+  legacyRebindTitle: 'Confirm legacy account app ownership',
+  legacyRebindDescription: 'The Service Account in secure storage does not match the subject in the legacy preference record, so this legacy account\'s App ID ownership is unconfirmed. Check the actual credential subject and enter the AGC App ID it uses.',
+  legacyRebindIdentityLabel: 'Actual Service Account in secure storage',
+  legacyRebindPreviousLabel: 'App ID from the legacy preference (reference only; never submitted automatically)',
+  legacyRebindSafetyNote: 'Original credentials and signing materials are not deleted. Confirming only binds this actual account to the AGC app you enter and verify.',
+  legacyRebindAppIdLabel: 'AGC App ID used by this account',
+  legacyRebindAppIdPlaceholder: 'Enter the actual AGC App ID',
+  legacyRebindConfirm: 'Confirm ownership and recover',
+  legacyRebindRequired: 'Enter the AGC App ID actually used by this Service Account.',
+  legacyRebindFailed: 'Confirmation failed. The original credentials and signing materials are kept; check the App ID and try again.',
+  legacyRebindSuccess: 'App ownership confirmed. Account storage has recovered and signing is available again.',
+  hapCopying: 'Copying HAP…',
+  hapVerifying: 'Verifying HAP…',
 };
 
 export function getStrings(locale: string): AppStrings {

@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import com.yopu.helper.R
 import com.yopu.helper.hdc.NativeHdcClient
 import com.yopu.helper.service.AuthService
@@ -69,6 +71,12 @@ fun YopuApp() {
     val hdcAvailable = hdc.available
     val auth = remember { AuthService(context, hdc).also { runCatching { it.init() } } }
     val signing = remember { SigningService(context, hdc, auth) }
+    // 状态提升到 ViewModel：设置页返回、重建时保留 device/hap/logs。
+    val vm = remember(activity) {
+        (activity as? ViewModelStoreOwner)?.let {
+            ViewModelProvider(it)[HelperViewModel::class.java]
+        } ?: HelperViewModel()
+    }
 
     val darkTheme = when (themeMode) {
         "dark" -> true
@@ -138,6 +146,7 @@ fun YopuApp() {
                     hdc = hdc,
                     auth = auth,
                     signing = signing,
+                    vm = vm,
                     onOpenSettings = { showSettings = true },
                 )
             }

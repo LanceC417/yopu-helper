@@ -27,10 +27,7 @@ Rust 测试：
 
 ```bash
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-cargo test --manifest-path apps/harmony/native/hdc_bridge/Cargo.toml --lib
 ```
-
-后者覆盖移动端共享 Rust 核心：hdc FFI、HAP v1/v2/v3 签名核心、PKCS#12 导入、Profile 有效期解析与 Service Account PS256 JWT。
 
 产物位置：
 
@@ -69,6 +66,7 @@ apps/android/gradlew -p apps/android assembleDebug
 
 ```bash
 apps/android/gradlew -p apps/android testDebugUnitTest lintDebug
+python3 scripts/android-upgrade-behavior-review.py
 ```
 
 `local.properties` 不入库；CI 通过 `ANDROID_HOME` / `sdkmanager` 提供 SDK。GitHub Actions 使用 Temurin 17、Rust（含 `aarch64-linux-android` 目标）与 `android-actions/setup-android` 安装 `platforms;android-36`、`build-tools;36.0.0`、`cmake;3.31.6`、`ndk;30.0.16248370`。
@@ -99,11 +97,25 @@ apps/harmony/hvigorw --mode module -p product=default -p buildMode=debug assembl
 
 产物：`apps/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
 
-DevEco 26.0.1 的 SDK 平台版本是 `26.0.1`，但 HarmonyOS 7.0.0 真机上报 API 版本 `26.0.0`；工程使用 `compatibleSdkVersion` / `targetSdkVersion` = `26.0.0`，`modelVersion` = `26.0.1`。版本号不要写成 `7.0.0(26)` 或 `26.0.1(26)`，会被 hvigor 以错误 00308018 拒绝；`compatibleSdkVersion: "26.0.1"` 在 7.0.0 真机上会触发安装错误 00401019。未签名 HAP 不能直接安装到真机。签名需要用户自己的调试证书与 Profile，规则见 [signing.md](signing.md)。
+SDK 和目标版本见[版本基线](versions.md#harmonyos-端)。版本号使用点分数字字符串，带括号的写法会触发 hvigor 错误 00308018。真机安装需要先用自己的调试证书和 Profile [签名](signing.md)。
+
+## 鸿蒙回归测试
+
+在仓库根目录运行以下命令。行为测试使用桌面端依赖中的 TypeScript 编译器和模拟系统接口。Rust 测试使用合成材料，无需个人签名配置。
+
+```bash
+npm ci --prefix apps/desktop
+for test in scripts/*.cjs; do node "$test" || exit 1; done
+cargo test --locked --manifest-path apps/harmony/native/hdc_bridge/Cargo.toml --lib
+cargo test --manifest-path apps/harmony/native/hdc_transport/hdc-protocol/Cargo.toml --lib
+cargo test --manifest-path apps/harmony/native/hdc_transport/hdc/Cargo.toml --lib
+```
+
+[测试夹具](../apps/harmony/native/hdc_bridge/src/test_materials.rs)在独立临时目录中生成 P-256 测试密钥、自签证书、PKCS#12 和 CMS Profile，覆盖签名、口令解析、有效期与错误材料处理。固定盐和 IV 仅用于测试可重复性。不要把真实凭据加入仓库。
 
 ## CI 与发布
 
-`CI` 工作流在 macOS 与 Windows 上运行前端构建和 Rust 测试；`Android` 工作流（`.github/workflows/android.yml`）在 Ubuntu 上安装 JDK 17、Android 36 SDK、NDK、CMake 与 Rust Android 目标，构建 debug APK 并运行单元测试与 lint，上传 APK 与 lint 报告。
+`CI` 工作流在 macOS 与 Windows 上运行前端构建和 Rust 测试，并在 Ubuntu 上运行鸿蒙行为测试与原生单元测试。`Android` 工作流（`.github/workflows/android.yml`）在 Ubuntu 上安装 JDK 17、Android 36 SDK、NDK、CMake 与 Rust Android 目标，构建 debug APK 并运行单元测试与 lint，上传 APK 与 lint 报告。
 
 `Release` 工作流（`.github/workflows/release.yml`）：
 

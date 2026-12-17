@@ -1,6 +1,6 @@
 //! Command-line parser for the HDC host tool.
 
-use hdc_protocol::config::{get_version, HdcCommand, SERVER_DEFAULT_PORT, LOCAL_HOST};
+use hdc_protocol::config::{get_version, HdcCommand, LOCAL_HOST, SERVER_DEFAULT_PORT};
 use std::collections::HashMap;
 use std::io::{self, Error, ErrorKind};
 use std::net::IpAddr;
@@ -128,6 +128,74 @@ pub struct Parsed {
     pub parameters: Vec<String>,
 }
 
+/// Host channel parameter separator.
+///
+/// The embedded host client used to send `params.join(" ")` and the server
+/// split on `' '`, so any local path containing spaces (or CJK/parentheses
+/// names that users naturally create) was split into several parameters and
+/// resolved to a wrong file. Parameters are now framed with `PARAM_SEP`
+/// (U+001F UNIT SEPARATOR, illegal in file names on all supported platforms)
+/// on the embedded client->server hop. The daemon wire protocol still uses
+/// space-joined payloads where the device expects them (shell/forward), and
+/// DevEco Studio clients keep sending space-separated text, so the decoder
+/// below accepts both framings: presence of `PARAM_SEP` selects the safe
+/// split, otherwise the legacy space split applies for compatibility.
+///
+/// `PARAM_SEP` can never appear in a file name we accept (see the sandbox
+/// checks in `server.rs`), so splitting on it is lossless for paths with
+/// spaces, CJK characters, parentheses or very long names.
+pub const PARAM_SEP: char = '\x1f';
+
+/// Encode host-channel parameters without joining on spaces.
+///
+/// Rejects parameters that already contain the separator or NUL so a
+/// malicious/broken caller cannot smuggle extra parameters through.
+pub fn encode_params(params: &[String]) -> Vec<u8> {
+    for param in params {
+        assert!(
+            !param.contains(PARAM_SEP),
+            "parameter must not contain U+001F"
+        );
+        assert!(!param.contains('\0'), "parameter must not contain NUL");
+    }
+    params.join(&PARAM_SEP.to_string()).into_bytes()
+}
+
+/// Fallible encoding for production call sites: returns `Err` instead of
+/// panicking so a malformed parameter fails the command instead of killing
+/// the client task (panic boundary).
+pub fn try_encode_params(params: &[String]) -> std::io::Result<Vec<u8>> {
+    for param in params {
+        if param.contains(PARAM_SEP) || param.contains('\0') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "参数含非法帧分隔符",
+            ));
+        }
+    }
+    Ok(encode_params(params))
+}
+
+/// Decode one host-channel frame into parameters.
+///
+/// Safe framing (contains `PARAM_SEP`) splits exactly; legacy frames from
+/// DevEco Studio / older hosts fall back to the space split. Trailing NUL
+/// padding (DevEco appends `\\0`) and surrounding `\\0` are stripped first.
+pub fn decode_channel_params(payload: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(payload);
+    let trimmed = text.trim_end_matches('\0');
+    if trimmed.contains(PARAM_SEP) {
+        return trimmed
+            .split(PARAM_SEP)
+            .map(|s| s.trim_end_matches('\0').to_string())
+            .collect();
+    }
+    trimmed
+        .split(' ')
+        .map(|s| s.trim_end_matches('\0').to_string())
+        .collect()
+}
+
 pub fn split_opt_and_cmd(input: Vec<String>) -> Parsed {
     let mut cmd_opt: Option<HdcCommand> = None;
     let mut cmd_index = input.len();
@@ -141,7 +209,8 @@ pub fn split_opt_and_cmd(input: Vec<String>) -> Parsed {
             if let Some(command) = CMD_MAP.get(cmd.as_str()) {
                 // Special handling for forward commands
                 if let Some(existing) = cmd_opt {
-                    if (existing == HdcCommand::ForwardInit || existing == HdcCommand::ForwardRportInit)
+                    if (existing == HdcCommand::ForwardInit
+                        || existing == HdcCommand::ForwardRportInit)
                         && (*command != HdcCommand::ForwardRemove
                             && *command != HdcCommand::ForwardList
                             && *command != HdcCommand::ForwardRportList
@@ -175,11 +244,11 @@ pub fn split_opt_and_cmd(input: Vec<String>) -> Parsed {
 
 fn check_port(port_str: &str) -> io::Result<u16> {
     // Official ValidatePort: 1-5 digit characters, value in 1..=65535.
-    if port_str.is_empty()
-        || port_str.len() > 5
-        || !port_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(Error::new(ErrorKind::InvalidInput, "The port must be digit str"));
+    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "The port must be digit str",
+        ));
     }
     match port_str.parse::<u16>() {
         Ok(port) if port > 0 => Ok(port),
@@ -228,7 +297,10 @@ fn parse_server_listen_string(arg: &str) -> io::Result<String> {
         .trim_end_matches(']');
     match IpAddr::from_str(ip_str) {
         Ok(ip) if ip.is_ipv4() || ip.is_ipv6() => Ok(addr),
-        _ => Err(Error::new(ErrorKind::InvalidInput, "-s content ip incorrect")),
+        _ => Err(Error::new(
+            ErrorKind::InvalidInput,
+            "-s content ip incorrect",
+        )),
     }
 }
 
@@ -360,8 +432,14 @@ mod tests {
 
     #[test]
     fn normalize_listen_addr_mapped_ipv6_becomes_ipv4() {
-        assert_eq!(normalize_listen_addr("::ffff:127.0.0.1:8710"), "127.0.0.1:8710");
-        assert_eq!(normalize_listen_addr("::FFFF:127.0.0.1:8710"), "127.0.0.1:8710");
+        assert_eq!(
+            normalize_listen_addr("::ffff:127.0.0.1:8710"),
+            "127.0.0.1:8710"
+        );
+        assert_eq!(
+            normalize_listen_addr("::FFFF:127.0.0.1:8710"),
+            "127.0.0.1:8710"
+        );
         assert_eq!(normalize_listen_addr("::ffff:0.0.0.0:8710"), "0.0.0.0:8710");
     }
 
@@ -390,5 +468,61 @@ mod tests {
     fn parse_server_listen_string_rejects_bad_input() {
         assert!(parse_server_listen_string("garbage:8710").is_err());
         assert!(parse_server_listen_string("127.0.0.1:notaport").is_err());
+    }
+
+    #[test]
+    fn channel_codec_roundtrips_paths_with_spaces_cjk_parens_and_long_names() {
+        let long_name = format!("{}（副本 2）.hap", "超长应用名".repeat(40));
+        let params = vec![
+            "install".to_string(),
+            "-r".to_string(),
+            "/tmp/有谱 助手 (正式版 1)/".to_string() + &long_name,
+            "/data/local/tmp/yopu-safe.hap".to_string(),
+            "shell".to_string(),
+            "echo hello world".to_string(),
+        ];
+        let encoded = encode_params(&params);
+        // 值内空格合法：安全体现在解码不按空格切分，而非字节层面无空格。
+        assert_eq!(decode_channel_params(&encoded), params);
+        // 旧式空格切分会把同一参数拆碎（此处 6 个参数会被拆成 10 个），
+        // 证明新帧不再依赖空格做边界。
+        let legacy_split: Vec<&str> = std::str::from_utf8(&encoded)
+            .unwrap()
+            .trim_end_matches('\0')
+            .split(' ')
+            .collect();
+        assert!(legacy_split.len() > params.len());
+        assert_eq!(decode_channel_params(&encoded).len(), params.len());
+    }
+
+    #[test]
+    fn channel_decoder_keeps_legacy_space_frames_for_deveco() {
+        let legacy = b"shell param get const.product.model\0";
+        assert_eq!(
+            decode_channel_params(legacy),
+            vec!["shell", "param", "get", "const.product.model"]
+        );
+        let legacy_nul_terminated = b"list targets\0";
+        assert_eq!(
+            decode_channel_params(legacy_nul_terminated),
+            vec!["list", "targets"]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "U+001F")]
+    fn channel_encoder_rejects_separator_smuggling() {
+        encode_params(&["install".to_string(), "a\x1fmalicious".to_string()]);
+    }
+
+    #[test]
+    fn fallible_encoder_turns_smuggling_into_errors() {
+        // 生产路径用 Err 代替 panic：畸形参数只失败当前命令。
+        assert!(try_encode_params(&["install".to_string(), "a\x1fmalicious".to_string()]).is_err());
+        assert!(try_encode_params(&["install".to_string(), "a\0malicious".to_string()]).is_err());
+        assert!(
+            try_encode_params(&["install".to_string(), "有谱 助手 (正式版).hap".to_string()])
+                .is_ok()
+        );
     }
 }

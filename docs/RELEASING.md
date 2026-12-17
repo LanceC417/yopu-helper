@@ -19,6 +19,7 @@
 
 ## 发布前检查
 
+- [ ] 完成[鸿蒙回归测试](build.md#鸿蒙回归测试)，核对目标版本的远端 CI 结果
 - [ ] `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` 通过
 - [ ] `npm run desktop:build` 通过
 - [ ] Android `assembleDebug` / `assembleRelease` 通过

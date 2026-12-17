@@ -1,24 +1,14 @@
 package com.yopu.helper.service
 
 import android.content.Context
-import android.util.Base64
 import com.yopu.helper.hdc.HdcClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.time.Instant
-
-private const val META_CERT_ID = "signing_cert_id"
-private const val META_PROFILE_BUNDLE = "signing_profile_bundle"
-private const val META_PROFILE_UDID = "signing_profile_udid"
-private const val META_PROFILE_EXPIRES_AT = "signing_profile_expires_at"
-private const val META_PROFILE_VERIFIED = "signing_profile_verified"
-private const val META_SOURCE = "signing_source"
-private const val SOURCE_ONLINE = "online"
-private const val SOURCE_IMPORTED = "imported"
-private const val FALLBACK_PROFILE_SECONDS = 14L * 86400L
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 typealias EventLog = (event: String, detail: String) -> Unit
 
@@ -36,86 +26,350 @@ data class RenewalStatus(
     val source: String,
 )
 
-private data class SigningPaths(
-    val dir: File,
-    val keyFile: File,
-    val csrFile: File,
-    val certFile: File,
-    val profileFile: File,
-    val signedDir: File,
-)
-
-private fun nowUnix(): Long = System.currentTimeMillis() / 1000L
-
-private fun truncate(text: String, max: Int): String =
-    if (text.length <= max) text else text.substring(0, max)
-
-private fun decodeBase64(text: String, label: String): ByteArray {
-    val clean = text.trim()
-    if (clean.isEmpty()) throw IllegalStateException("${label}内容为空。")
-    return try {
-        Base64.decode(clean, Base64.DEFAULT)
-    } catch (e: Exception) {
-        throw IllegalStateException("${label}解码失败：${e.message ?: "未知错误"}")
-    }
+/** 登录身份/元数据访问边界：仅列出即用服务需要的操作，生产实现委托 AuthService。 */
+internal interface SigningAuth {
+    fun getMeta(key: String, fallback: String): String
+    fun setMeta(key: String, value: String)
+    fun setMetaBatch(values: Map<String, String>)
+    fun getAuthMode(): String
+    fun getClientId(): String
+    fun getServiceAccountKeyId(): String
+    fun authTokenFingerprint(): String
+    fun getAppId(): String
+    fun isLoggedIn(): Boolean
+    fun isServiceAccountConfigured(): Boolean
+    suspend fun ensureToken()
+    suspend fun agcSend(method: String, path: String, body: String?): String
+    suspend fun agcDownload(url: String, label: String): ByteArray
 }
 
-private fun sanitizeFileName(name: String): String = name.replace(Regex("[\\\\/]"), "_")
-
-private fun maybeNumber(input: String): Any {
-    val trimmed = input.trim()
-    if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
-        trimmed.toLongOrNull()?.let { return it }
+private class AuthServiceSigningAdapter(private val auth: AuthService) : SigningAuth {
+    override fun getMeta(key: String, fallback: String): String = auth.getMeta(key, fallback)
+    override fun setMeta(key: String, value: String) = auth.setMeta(key, value)
+    override fun setMetaBatch(values: Map<String, String>) = auth.setMetaBatch(values)
+    override fun getAuthMode(): String = auth.getAuthMode()
+    override fun getClientId(): String = auth.getClientId()
+    override fun getServiceAccountKeyId(): String = auth.getServiceAccountKeyId()
+    override fun authTokenFingerprint(): String = auth.authTokenFingerprint()
+    override fun getAppId(): String = auth.getAppId()
+    override fun isLoggedIn(): Boolean = auth.isLoggedIn()
+    override fun isServiceAccountConfigured(): Boolean = auth.isServiceAccountConfigured()
+    override suspend fun ensureToken() {
+        auth.ensureToken()
     }
-    return trimmed
+    override suspend fun agcSend(method: String, path: String, body: String?): String = auth.agcSend(method, path, body)
+    override suspend fun agcDownload(url: String, label: String): ByteArray = auth.agcDownload(url, label)
 }
 
-private fun normalizeCsrPem(csr: String): String = csr.trim()
-    .replace("BEGIN CERTIFICATE REQUEST", "BEGIN NEW CERTIFICATE REQUEST")
-    .replace("END CERTIFICATE REQUEST", "END NEW CERTIFICATE REQUEST")
+private fun sanitizeFileName(name: String): String {
+    val cleaned = name.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_', '.', '-')
+    return cleaned.ifEmpty { "app.hap" }
+}
 
-private fun normalizeUnix(raw: Long): Long = if (raw > 10_000_000_000L) raw / 1000L else raw
-
-class SigningService(
-    context: Context,
+/**
+ * 签名服务外观：在线申请 / 离线导入统一走版本化存储。
+ * 在线与导入各用独立版本根目录；每次发布先把同一套 key/cert/Profile 完整写入
+ * 独立版本目录并全量校验，再通过单个 current 指针原子切换生效。
+ * 校验失败、写入失败、进程崩溃都不会损坏旧版；重试幂等；并发互斥。
+ */
+class SigningService internal constructor(
+    private val rootDir: File,
     private val transport: HdcClient,
-    private val auth: AuthService,
+    private val auth: SigningAuth,
+    private val clock: () -> Long = { System.currentTimeMillis() / 1000L },
+    ops: FileOps = RealFileOps,
 ) {
-    private val filesDir = context.applicationContext.filesDir
+    /** 供 Android 运行时与外部二进制兼容探针使用；初始化不调用可选账号/网络方法。 */
+    constructor(context: Context, transport: HdcClient, auth: AuthService) : this(
+        context.applicationContext.filesDir,
+        transport,
+        AuthServiceSigningAdapter(auth),
+    )
 
-    private fun paths(): SigningPaths {
-        val base = File(filesDir, "signing")
-        return SigningPaths(
-            dir = base,
-            keyFile = File(base, "key.pem"),
-            csrFile = File(base, "csr.pem"),
-            certFile = File(base, "cert.cer"),
-            profileFile = File(base, "profile.p7b"),
-            signedDir = File(filesDir, "signed"),
+    private fun legacyBase(): File = File(rootDir, "signing")
+    private fun signedBase(): File = File(rootDir, "signed")
+
+    private val onlineVersions = MaterialVersions(File(rootDir, "signing/online"), ops, clock)
+    private val importedVersions = MaterialVersions(File(rootDir, "signing/imported"), ops, clock)
+    private val provisionMutex = Mutex()
+    @Volatile private var logSink: EventLog = { _, _ -> }
+    private val signingActive = AtomicBoolean(false)
+
+    private fun ensureNotSigning() {
+        if (signingActive.get()) {
+            throw IllegalStateException("正在签名或安装，请等待任务完成后再更改签名材料。")
+        }
+    }
+
+    private val gateway = object : AgcGateway {
+        override suspend fun send(method: String, path: String, body: String?): String =
+            auth.agcSend(method, path, body)
+        override suspend fun download(url: String, label: String): ByteArray =
+            auth.agcDownload(url, label)
+    }
+    private val crypto = object : MaterialCrypto {
+        override suspend fun generateKeypair(keyPath: String, csrPath: String): String =
+            transport.generateKeypair(keyPath, csrPath)
+        override suspend fun importP12(p12Path: String, password: String, keyOut: String, certOut: String) =
+            transport.importP12(p12Path, password, keyOut, certOut)
+        override suspend fun profileExpiry(profilePath: String): Long =
+            transport.profileExpiry(profilePath)
+        override suspend fun verifyMaterial(keyPath: String, certPath: String) =
+            transport.verifyMaterial(keyPath, certPath)
+    }
+    private val metaStore = object : MetaStore {
+        override fun get(key: String, fallback: String): String = auth.getMeta(key, fallback)
+        override fun set(key: String, value: String) = auth.setMeta(key, value)
+    }
+    private val onlineEngine = MaterialProvisioner(
+        onlineVersions, SOURCE_ONLINE, gateway, crypto, metaStore,
+        now = clock,
+        observeAuth = { authSnapshot() },
+        onEvent = { event, detail -> logSink(event, detail) },
+        mutex = provisionMutex,
+    )
+    private val importedEngine = MaterialProvisioner(
+        importedVersions, SOURCE_IMPORTED, gateway, crypto, metaStore,
+        now = clock,
+        observeAuth = { authSnapshot() },
+        onEvent = { event, detail -> logSink(event, detail) },
+        mutex = provisionMutex,
+    )
+
+    /** 上一次设置的强制刷新标记：只跳过下一次的缓存读取，不删除材料、不清有效期。 */
+    @Volatile private var forceRefreshOnce = false
+
+    init {
+        // 先按内存中尚未改写的旧元数据迁移，再按可读版本校准；任何失败/不完整状态都不覆盖旧展示键。
+        try {
+            migrateLegacyIfNeeded()
+            reconcileBeforeRead()
+        } catch (_: RuntimeException) {
+            // 启动校验失败不阻塞构造；后续读取会再次尝试，旧文件与旧元数据均保留。
+        }
+    }
+
+    private fun summaryOf(ref: VersionRef?): MaterialSummary? = ref?.let {
+        MaterialSummary(
+            source = it.meta.source,
+            certId = it.meta.certId,
+            bundle = it.meta.bundle,
+            udid = it.meta.udid,
+            expiresAt = it.meta.expiresAt,
+            verified = it.meta.verified,
         )
     }
 
-    fun profileExpiresAt(): Long =
-        auth.getMeta(META_PROFILE_EXPIRES_AT, "0").toLongOrNull() ?: 0L
+    private fun hasLegacyArtifacts(): Boolean = listOf(
+        VERSION_KEY_NAME, VERSION_CERT_NAME, VERSION_PROFILE_NAME, VERSION_CSR_NAME,
+    ).any { File(legacyBase(), it).exists() }
 
-    fun isImportedReady(): Boolean {
-        if (auth.getMeta(META_SOURCE, "") != SOURCE_IMPORTED) return false
-        val paths = paths()
-        return paths.keyFile.isFile && paths.certFile.isFile && paths.profileFile.isFile
+    private fun activeMaterial(): ActiveMaterial = SigningSourcePolicy.resolve(
+        preferred = auth.getMeta(META_SOURCE, ""),
+        authMode = auth.getAuthMode(),
+        online = summaryOf(onlineVersions.current()),
+        imported = summaryOf(importedVersions.current()),
+    )
+
+    private fun expectedActiveSource(active: ActiveMaterial): String = active.signingSource ?: ""
+
+    private fun expectedActiveExpiry(active: ActiveMaterial): String = (active.material?.expiresAt ?: 0L).toString()
+
+    /**
+     * 从实际生效版本重新校准共享展示键。清除或切换后也调用它，
+     * 因此另一类材料仍然有效时不需要也不允许删除它。
+     * 在线可能尚无缓存（等待首次申请），此时保留 online 偏好展示而不伪造材料或有效期。
+     */
+    private fun syncSharedMetadata() {
+        val active = activeMaterial()
+        val selected = active.material
+        val sourceValue = expectedActiveSource(active)
+        val values = mutableMapOf(
+            META_SOURCE to sourceValue,
+            META_CERT_ID to (selected?.certId ?: ""),
+            META_PROFILE_BUNDLE to (selected?.bundle ?: ""),
+            META_PROFILE_UDID to (selected?.udid ?: ""),
+            META_PROFILE_EXPIRES_AT to expectedActiveExpiry(active),
+            META_PROFILE_VERIFIED to if (selected?.verified == true) "1" else "0",
+        )
+        auth.setMetaBatch(values)
     }
 
-    fun hasCredentials(): Boolean = isImportedReady() || auth.isLoggedIn()
+    private fun authSnapshot(): Pair<String, String> = Pair(principalNow(), auth.getAppId().trim())
 
-    fun currentSource(): String = if (isImportedReady()) SOURCE_IMPORTED else auth.getAuthMode()
+    private fun principalNow(): String = ProvisionPolicy.principalKeyOf(
+        auth.getAuthMode(),
+        auth.getClientId(),
+        auth.getServiceAccountKeyId(),
+        auth.authTokenFingerprint(),
+    )
+
+    private fun isOnlineCacheOwnedByCurrent(ref: VersionRef): Boolean {
+        val meta = ref.meta
+        if (meta.source != SOURCE_ONLINE) return false
+        val principal = principalNow()
+        val appId = auth.getAppId().trim()
+        return principal.isNotBlank() && appId.isNotBlank() &&
+            meta.principal == principal && meta.appId == appId
+    }
+
+    /**
+     * 旧版迁移：只读内存中的旧来源/有效期等展示元数据，待目标版本完整提交并可读后才回收旧件。
+     * 来源不明、文件不全、读写异常、提交/回读失败均保留旧文件与旧展示键，下次启动可重试。
+     * 旧在线材料没有可信 owner 证据，迁移时保留文件和展示但将归属留空，绝不写成当前登录主体。
+     */
+    private fun migrateLegacyIfNeeded() {
+        try {
+            val legacyDir = legacyBase()
+            val key = File(legacyDir, VERSION_KEY_NAME)
+            val cert = File(legacyDir, VERSION_CERT_NAME)
+            val profile = File(legacyDir, VERSION_PROFILE_NAME)
+            if (!key.isFile && !cert.isFile && !profile.isFile) return
+            val source = auth.getMeta(META_SOURCE, "")
+            if (source != SOURCE_ONLINE && source != SOURCE_IMPORTED) return
+            val versions = if (source == SOURCE_IMPORTED) importedVersions else onlineVersions
+            val alreadyCommitted = versions.current()
+            if (alreadyCommitted != null) {
+                // 上次迁移可能已切换版本指针，但在清理旧根文件前退出。只有三件内容与已提交版本
+                // 完全一致时，旧根才只是重复副本；不一致的旧根绝不删除，避免把另一份有效材料当残留。
+                val sameCommittedCopy = key.readBytes().contentEquals(alreadyCommitted.files.keyFile.readBytes()) &&
+                    cert.readBytes().contentEquals(alreadyCommitted.files.certFile.readBytes()) &&
+                    profile.readBytes().contentEquals(alreadyCommitted.files.profileFile.readBytes())
+                if (sameCommittedCopy) {
+                    key.delete()
+                    File(legacyDir, VERSION_CSR_NAME).delete()
+                    cert.delete()
+                    profile.delete()
+                }
+                return
+            }
+            if (!key.isFile || !cert.isFile || !profile.isFile) return
+            val entries = mutableMapOf(
+                VERSION_KEY_NAME to key.readBytes(),
+                VERSION_CERT_NAME to cert.readBytes(),
+                VERSION_PROFILE_NAME to profile.readBytes(),
+            )
+            val csr = File(legacyDir, VERSION_CSR_NAME)
+            if (csr.isFile) entries[VERSION_CSR_NAME] = csr.readBytes()
+            val expires = auth.getMeta(META_PROFILE_EXPIRES_AT, "0").toLongOrNull() ?: 0L
+            val isOnline = source == SOURCE_ONLINE
+            val committed = versions.commitFiles(
+                entries,
+                VersionMeta(
+                    source = source,
+                    certId = auth.getMeta(META_CERT_ID, ""),
+                    bundle = auth.getMeta(META_PROFILE_BUNDLE, ""),
+                    udid = auth.getMeta(META_PROFILE_UDID, ""),
+                    expiresAt = expires,
+                    verified = auth.getMeta(META_PROFILE_VERIFIED, "0") == "1",
+                    // 旧在线文件没有归属凭据：不得由当前登录身份补写 principal/appId。
+                    principal = if (isOnline) "" else principalNow(),
+                    appId = if (isOnline) "" else auth.getAppId().trim(),
+                ),
+                strictBinding = isOnline,
+            )
+            // 再读一次已提交版本，确认指针与完整文件可读后才回收旧件。
+            val verified = versions.current()
+            if (verified == null || verified.versionId != committed.versionId || verified.meta.source != source) return
+            key.delete()
+            csr.delete()
+            cert.delete()
+            profile.delete()
+        } catch (_: Exception) {
+            // 保留旧文件与旧展示元数据，允许下次启动重试。
+            return
+        }
+    }
+
+    /** 在线申请的前置统一校验：联网或生成密钥前检查 appId（两种认证模式都要求）。 */
+    private suspend fun ensureOnlineReady() {
+        if (auth.getAuthMode() == AUTH_MODE_SERVICE_ACCOUNT) {
+            if (!auth.isServiceAccountConfigured()) {
+                throw IllegalStateException("未配置 ServiceAccount 凭据，请先在设置中导入。")
+            }
+        } else {
+            // 在计算账号快照和发起任何 AGC 请求前先完成续期；同一登录会话标识在续期后不变。
+            auth.ensureToken()
+        }
+        if (auth.getAppId().trim().isEmpty()) {
+            throw IllegalStateException("缺少 AGC 应用 ID（appId），请先在设置中填写后再申请 Profile。")
+        }
+    }
+
+    fun isImportedReady(): Boolean {
+        migrateLegacyIfNeeded()
+        return importedVersions.current() != null
+    }
+
+    /** 在线缓存仅对当前认证主体与 appId 可信；旧版无归属迁移件仍可展示，但不能作为当前账号可复用材料。 */
+    fun isOnlineReady(): Boolean {
+        migrateLegacyIfNeeded()
+        val ref = onlineVersions.current() ?: return false
+        return isOnlineCacheOwnedByCurrent(ref)
+    }
+
+    fun hasCredentials(): Boolean {
+        // 与 signAndInstall 使用同一生效来源，避免已切到在线但退出登录后仍显示可安装。
+        return when (activeSigningSource()) {
+            SOURCE_IMPORTED -> importedVersions.current() != null
+            SOURCE_ONLINE -> auth.isLoggedIn()
+            else -> auth.isLoggedIn()
+        }
+    }
+
+    fun currentSource(): String {
+        migrateLegacyIfNeeded()
+        reconcileBeforeRead()
+        return activeMaterial().displaySource
+    }
+
+    private fun reconcileBeforeRead() {
+        // 历史文件尚未安全迁移/仍不完整时，任何读取都不得用空版本覆盖其原有展示键。
+        if (hasLegacyArtifacts()) return
+        val active = activeMaterial()
+        val consistent = auth.getMeta(META_SOURCE, "") == expectedActiveSource(active) &&
+            auth.getMeta(META_PROFILE_EXPIRES_AT, "0") == expectedActiveExpiry(active)
+        if (!consistent) {
+            try {
+                syncSharedMetadata()
+            } catch (_: RuntimeException) {
+                // 存储暂不可写时仍返回版本中的真实状态。
+            }
+        }
+    }
+
+    /** 实际会被 signAndInstall 使用的来源（online/imported）；没有任何完整版本时为 null。 */
+    fun activeSigningSource(): String? {
+        migrateLegacyIfNeeded()
+        reconcileBeforeRead()
+        return activeMaterial().signingSource
+    }
+
+    fun profileExpiresAt(): Long {
+        migrateLegacyIfNeeded()
+        reconcileBeforeRead()
+        val active = activeMaterial()
+        return active.material?.expiresAt
+            ?: if (active.signingSource == null) {
+                auth.getMeta(META_PROFILE_EXPIRES_AT, "0").toLongOrNull() ?: 0L
+            } else 0L
+    }
+
+    /** 已导入材料的独立有效期，用于设置页展示；不受当前在线来源或其缓存影响。 */
+    fun importedProfileExpiresAt(): Long {
+        migrateLegacyIfNeeded()
+        return importedVersions.current()?.meta?.expiresAt ?: 0L
+    }
 
     fun renewalStatus(): RenewalStatus {
         val expiresAt = profileExpiresAt()
         val source = currentSource()
-        val verified = auth.getMeta(META_PROFILE_VERIFIED, "0") == "1"
+        val verified = activeMaterial().material?.verified
+            ?: (auth.getMeta(META_PROFILE_VERIFIED, "0") == "1")
         if (expiresAt <= 0L) {
             return RenewalStatus("none", 0L, 0L, verified, source)
         }
-        val now = nowUnix()
+        val now = clock()
         val diff = expiresAt - now
         val daysLeft = Math.floorDiv(diff, 86400L)
         val threshold = if (verified) 7L else 3L
@@ -127,237 +381,110 @@ class SigningService(
         return RenewalStatus(status, daysLeft, expiresAt, verified, source)
     }
 
-    /** 导入 DevEco 生成的 p12（私钥+证书）与 p7b Profile，作为离线降级签名路径。 */
-    suspend fun importMaterials(p12Path: String, password: String, profilePath: String) =
-        withContext(Dispatchers.IO) {
-            val paths = paths()
-            paths.dir.mkdirs()
-            paths.signedDir.mkdirs()
-            val p12 = File(p12Path)
-            val profile = File(profilePath)
-            if (!p12.isFile) throw IllegalStateException("请先选择 .p12 文件。")
-            if (!profile.isFile) throw IllegalStateException("请先选择 .p7b Profile 文件。")
-            if (password.isEmpty()) throw IllegalStateException("请输入 p12 密码。")
-            try {
-                transport.importP12(p12.absolutePath, password, paths.keyFile.absolutePath, paths.certFile.absolutePath)
-                profile.copyTo(paths.profileFile, overwrite = true)
-                val expiry = transport.profileExpiry(paths.profileFile.absolutePath)
-                if (expiry <= 0L) throw IllegalStateException("未能解析 Profile 有效期。")
-                paths.csrFile.delete()
-                auth.setMeta(META_SOURCE, SOURCE_IMPORTED)
-                auth.setMeta(META_CERT_ID, "")
-                auth.setMeta(META_PROFILE_BUNDLE, "")
-                auth.setMeta(META_PROFILE_UDID, "")
-                auth.setMeta(META_PROFILE_EXPIRES_AT, expiry.toString())
-                auth.setMeta(META_PROFILE_VERIFIED, "0")
-            } catch (e: Exception) {
-                paths.keyFile.delete()
-                paths.certFile.delete()
-                paths.profileFile.delete()
-                throw e
-            }
+    /** 错误分类：仅明确证书失效才需要换证一次（委托 [ProvisionPolicy]）。 */
+    internal fun isCertInvalidError(e: Throwable): Boolean =
+        ProvisionPolicy.isCertInvalidError(e)
+
+    /**
+     * 强制续签：只设置一次性标记、跳过下一次的缓存读取。
+     * 不删除 Profile 文件、不清除有效期；刷新失败时旧版保持可用。
+     */
+    fun invalidateProfile() {
+        if (activeSigningSource() == SOURCE_IMPORTED) {
+            throw IllegalStateException("当前使用导入证书签名，无需在线续签。")
         }
+        forceRefreshOnce = true
+    }
+
+    suspend fun importMaterials(p12Path: String, password: String, profilePath: String) {
+        ensureNotSigning()
+        withContext(Dispatchers.IO) {
+            migrateLegacyIfNeeded()
+            importedEngine.importOffline(p12Path, password, profilePath, principalNow())
+        }
+    }
 
     fun clearImported() {
-        val paths = paths()
-        paths.keyFile.delete()
-        paths.csrFile.delete()
-        paths.certFile.delete()
-        paths.profileFile.delete()
-        auth.setMeta(META_SOURCE, "")
-        auth.setMeta(META_CERT_ID, "")
-        auth.setMeta(META_PROFILE_BUNDLE, "")
-        auth.setMeta(META_PROFILE_UDID, "")
-        auth.setMeta(META_PROFILE_EXPIRES_AT, "0")
-        auth.setMeta(META_PROFILE_VERIFIED, "0")
+        ensureNotSigning()
+        migrateLegacyIfNeeded()
+        importedVersions.clear()
+        // 只清除 imported 版本；若在线版本仍完整存在则回退为在线并恢复其元数据。
+        syncSharedMetadata()
     }
 
-    /** 让本地缓存的在线 Profile 失效，下次签名时重新申请（用于续签）。 */
-    fun invalidateProfile() {
-        if (isImportedReady()) {
-            throw IllegalStateException("已导入的 Profile 需要重新导入新的 p7b 才能续签，请前往设置更新签名材料。")
-        }
-        paths().profileFile.delete()
-        auth.setMeta(META_PROFILE_EXPIRES_AT, "0")
-        auth.setMeta(META_PROFILE_VERIFIED, "0")
+    fun clearOnlineCache() {
+        ensureNotSigning()
+        onlineVersions.clear()
+        forceRefreshOnce = false
+        // 在线与导入互不覆盖：清除 online 后，仍有效的导入材料自动成为生效来源。
+        syncSharedMetadata()
     }
 
-    private fun ensureOnlineReady() {
-        if (auth.getAuthMode() == AUTH_MODE_SERVICE_ACCOUNT) {
-            if (!auth.isServiceAccountConfigured()) {
-                throw IllegalStateException("尚未导入 Service Account 凭据，请在设置中导入。")
-            }
-            if (auth.getAppId().isEmpty()) {
-                throw IllegalStateException("缺少 AGC 应用 ID（appId），请在设置中填写后再申请 Profile。")
-            }
-        } else {
-            auth.requireToken()
-        }
-    }
-
-    private suspend fun requestCert(paths: SigningPaths, refreshKey: Boolean, log: EventLog): String {
-        log("request_cert", "")
-        if (refreshKey) {
-            paths.keyFile.delete()
-            paths.csrFile.delete()
-            paths.certFile.delete()
-        }
-        var csr = ""
-        if (!paths.keyFile.exists() || !paths.csrFile.exists()) {
-            csr = transport.generateKeypair(paths.keyFile.absolutePath, paths.csrFile.absolutePath)
-        } else {
-            csr = runCatching { paths.csrFile.readText().trim() }.getOrDefault("")
-            if (csr.isEmpty()) {
-                paths.csrFile.delete()
-                csr = transport.generateKeypair(paths.keyFile.absolutePath, paths.csrFile.absolutePath)
-            }
-        }
-        if (csr.isEmpty()) throw IllegalStateException("本地 CSR 为空，无法申请调试证书。")
-        val request = JSONObject()
-            .put("csr", normalizeCsrPem(csr))
-            .put("certName", "yopu-helper-debug-${nowUnix()}")
-            .put("certType", 1)
-        val text = auth.agcSend("POST", "/publish/v3/cert", request.toString())
-        val parsed = JSONObject(text)
-        val info = parsed.optJSONObject("certInfo")
-            ?: throw IllegalStateException("证书接口响应缺少 certInfo。")
-        val certId = info.opt("id")?.toString()?.trim().orEmpty()
-        if (certId.isEmpty()) throw IllegalStateException("证书接口响应缺少证书 ID。")
-        val downloadUrl = info.optString("certDownloadUrl", "")
-        val bytes = auth.agcDownload(downloadUrl, "调试证书")
-        paths.certFile.writeBytes(bytes)
-        auth.setMeta(META_CERT_ID, certId)
-        return certId
-    }
-
-    private suspend fun findDeviceId(udid: String): String {
-        val target = udid.trim()
-        var from = 0
-        for (round in 0 until 20) {
-            val text = auth.agcSend(
-                "GET",
-                "/publish/v2/device/list?fromRecCount=$from&maxReqCount=100",
-            )
-            val parsed = JSONObject(text)
-            val list = parsed.optJSONArray("deviceList") ?: JSONArray()
-            val count = list.length()
-            for (i in 0 until count) {
-                val item = list.optJSONObject(i) ?: continue
-                if (item.optString("udid", "").trim() == target) {
-                    val id = item.opt("id")?.toString()?.trim().orEmpty()
-                    if (id.isNotEmpty()) return id
-                }
-            }
-            if (count < 100) break
-            from += count
-        }
-        throw IllegalStateException("设备已注册但未在 AGC 设备列表中找到，请稍后重试。")
-    }
-
-    private suspend fun requestProfile(
-        paths: SigningPaths,
-        certId: String,
-        deviceId: String,
-        bundleName: String,
-        udid: String,
-        log: EventLog,
-    ): Long {
-        log("request_profile", "")
-        val appId = auth.getAppId().trim()
-        if (appId.isEmpty()) {
-            throw IllegalStateException("缺少 AGC 应用 ID（appId），请先在设置中填写后再申请 Profile。")
-        }
-        val request = JSONObject()
-            .put("provisionName", "yopu-helper-debug-${nowUnix()}")
-            .put("provisionType", 1)
-            .put("certId", maybeNumber(certId))
-            .put("appId", appId)
-            .put("deviceIdList", JSONArray().put(maybeNumber(deviceId)))
-        val text = auth.agcSend("POST", "/publish/v3/provision", request.toString())
-        val parsed = JSONObject(text)
-        val info = parsed.optJSONObject("provisionInfo")
-            ?: throw IllegalStateException("Profile 接口响应缺少 provisionInfo。")
-        val downloadUrl = info.optString("provisionDownloadUrl", "")
-        val bytes = auth.agcDownload(downloadUrl, "调试 Profile")
-        paths.profileFile.writeBytes(bytes)
-
-        val rawExpire = info.opt("expireTime")
-        var expiresAt = when (rawExpire) {
-            is Number -> normalizeUnix(rawExpire.toLong())
-            is String -> rawExpire.trim().toLongOrNull()?.let { normalizeUnix(it) } ?: 0L
-            else -> 0L
-        }
-        if (expiresAt <= 0L) {
-            expiresAt = runCatching { transport.profileExpiry(paths.profileFile.absolutePath) }.getOrDefault(0L)
-        }
-        if (expiresAt <= 0L) expiresAt = nowUnix() + FALLBACK_PROFILE_SECONDS
-
-        auth.setMeta(META_PROFILE_BUNDLE, bundleName)
-        auth.setMeta(META_PROFILE_UDID, udid)
-        auth.setMeta(META_PROFILE_EXPIRES_AT, expiresAt.toString())
-        auth.setMeta(META_PROFILE_VERIFIED, "0")
+    /**
+     * 显式选择在线来源：不要求旧在线缓存存在，申请会在下次签名时按当前账号/设备/包名发起。
+     * 已导入材料原样保留；在线申请失败时可通过 switchToImported 直接回退离线。
+     */
+    fun switchToOnline() {
+        ensureNotSigning()
+        migrateLegacyIfNeeded()
         auth.setMeta(META_SOURCE, SOURCE_ONLINE)
-        return expiresAt
+        syncSharedMetadata()
     }
 
-    private suspend fun ensureMaterials(
-        bundleName: String,
-        udid: String,
-        deviceModel: String,
-        log: EventLog,
-    ): SigningPaths {
-        ensureOnlineReady()
-        val paths = paths()
-        paths.dir.mkdirs()
-        paths.signedDir.mkdirs()
-
-        val cachedUdid = auth.getMeta(META_PROFILE_UDID, "")
-        val cachedBundle = auth.getMeta(META_PROFILE_BUNDLE, "")
-        val cachedCertId = auth.getMeta(META_CERT_ID, "")
-        val expiresAt = profileExpiresAt()
-        val keyReady = paths.keyFile.exists() && paths.csrFile.exists() && paths.certFile.exists()
-
-        if (auth.getMeta(META_SOURCE, "") == SOURCE_ONLINE && keyReady && paths.profileFile.exists() &&
-            cachedCertId.isNotEmpty() && cachedBundle == bundleName && cachedUdid == udid &&
-            expiresAt > nowUnix()
-        ) {
-            log("profile_cached", "")
-            return paths
+    /** 非破坏性切换：保留在线材料，按用户明确选择使用导入材料。 */
+    fun switchToImported() {
+        ensureNotSigning()
+        migrateLegacyIfNeeded()
+        if (importedVersions.current() == null) {
+            throw IllegalStateException("当前没有可用的导入签名材料，请先导入。")
         }
+        auth.setMeta(META_SOURCE, SOURCE_IMPORTED)
+        syncSharedMetadata()
+    }
 
-        log("request_device", "")
-        val device = JSONObject()
-            .put("deviceName", truncate(deviceModel.trim(), 100))
-            .put("udid", udid.trim())
-            .put("deviceType", 4)
-        val deviceBody = JSONObject().put("deviceList", JSONArray().put(device)).toString()
-        try {
-            auth.agcSend("POST", "/publish/v2/device", deviceBody)
-        } catch (e: AgcException) {
-            if (e.code != "204144772") throw e
+    /** 签名前重验选中材料 Profile：密钥/证书存在且 Profile 可解析，并且未到达到期边界。 */
+    private suspend fun verifyMaterialAtUse(ref: VersionRef, source: String) {
+        val files = ref.files
+        if (!files.keyFile.isNonEmptyFile() || !files.certFile.isNonEmptyFile() || !files.profileFile.isNonEmptyFile()) {
+            throw IllegalStateException(
+                if (source == SOURCE_IMPORTED) "导入的签名材料不完整，请重新导入。"
+                else "在线缓存的签名材料不完整，请重新申请。",
+            )
         }
-
-        val deviceId = findDeviceId(udid)
-
-        val certId = if (keyReady && cachedCertId.isNotEmpty() && paths.certFile.exists()) {
-            cachedCertId
+        val expiredMessage = if (source == SOURCE_IMPORTED) {
+            "导入的 Profile 已过期，请重新导入。"
         } else {
-            requestCert(paths, false, log)
+            "在线缓存的 Profile 已过期，请重新申请。"
         }
-
-        val expires = try {
-            requestProfile(paths, certId, deviceId, bundleName, udid, log)
+        val damagedMessage = if (source == SOURCE_IMPORTED) {
+            "无法读取导入的 Profile，请重新导入。"
+        } else {
+            "无法读取在线缓存的 Profile，请重新申请。"
+        }
+        val parsedExpiry = try {
+            transport.profileExpiry(files.profileFile.absolutePath)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (certId == cachedCertId && cachedCertId.isNotEmpty()) {
-                // 已有证书可能已过期或失效，重新生成密钥并申请证书后再试一次
-                val freshCertId = requestCert(paths, true, log)
-                requestProfile(paths, freshCertId, deviceId, bundleName, udid, log)
-            } else {
-                throw e
-            }
+            throw IllegalStateException(damagedMessage, e)
         }
-        log("profile_ready", Instant.ofEpochSecond(expires).toString().take(10))
-        return paths
+        if (parsedExpiry <= 0L) throw IllegalStateException(damagedMessage)
+        val now = clock()
+        if (ref.meta.expiresAt <= now || parsedExpiry <= now) throw IllegalStateException(expiredMessage)
+        // 证书/私钥也必须在真正签名前重新验证；导入件与在线缓存同样不能永久信任。
+        // 本地校验先于网络申请、signHap 与 install；失败保留原材料，不清除有效版本。
+        val materialDamagedMessage = if (source == SOURCE_IMPORTED) {
+            "导入的签名材料校验失败，请重新导入。"
+        } else {
+            "在线缓存的签名材料校验失败，请重新申请。"
+        }
+        try {
+            transport.verifyMaterial(files.keyFile.absolutePath, files.certFile.absolutePath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(materialDamagedMessage, e)
+        }
     }
 
     suspend fun signAndInstall(
@@ -366,51 +493,104 @@ class SigningService(
         hapPath: String,
         hapName: String,
         log: EventLog,
-    ): SignResult = withContext(Dispatchers.IO) {
-        val imported = isImportedReady()
-        if (!imported) {
-            ensureOnlineReady()
+    ): SignResult {
+        if (!signingActive.compareAndSet(false, true)) {
+            throw IllegalStateException("已有签名或安装任务正在进行，请等待完成。")
         }
-        val paths = paths()
-        paths.dir.mkdirs()
-        paths.signedDir.mkdirs()
+        try {
+            return withContext(Dispatchers.IO) {
+                migrateLegacyIfNeeded()
+                logSink = log
+                try {
+                    val active = activeMaterial()
+                    val signingSource = active.signingSource
+                    val imported = signingSource == SOURCE_IMPORTED
+                    val force = if (!imported) synchronized(this@SigningService) {
+                        forceRefreshOnce.also { forceRefreshOnce = false }
+                    } else false
 
-        var udid = ""
-        if (!imported) {
-            log("reading_udid", "")
-            udid = transport.udid(target)
-            val masked = if (udid.length > 8) "${udid.take(4)}…${udid.takeLast(4)}" else udid
-            log("udid", masked)
+                    // 先重验当前选中的本地/在线缓存，再开始网络或任何签名/安装副作用。
+                    val importedSelected: VersionRef? = if (imported) {
+                        val selected = importedVersions.current()
+                            ?: throw IllegalStateException("导入的签名材料不可用，请重新导入。")
+                        verifyMaterialAtUse(selected, SOURCE_IMPORTED)
+                        selected
+                    } else {
+                        val cachedOnline = onlineVersions.current()
+                        if (cachedOnline != null && isOnlineCacheOwnedByCurrent(cachedOnline) && !force) {
+                            verifyMaterialAtUse(cachedOnline, SOURCE_ONLINE)
+                        }
+                        null
+                    }
+
+                    signedBase().mkdirs()
+                    var udid = ""
+                    if (!imported) {
+                        ensureOnlineReady()
+                        log("reading_udid", "")
+                        udid = transport.udid(target)
+                        val masked = if (udid.length > 8) "${udid.take(4)}…${udid.takeLast(4)}" else udid
+                        log("udid", masked)
+                    }
+
+                    log("parsing_bundle", hapName)
+                    val bundleName = transport.hapBundleName(hapPath)
+                    if (bundleName.isEmpty()) {
+                        throw IllegalStateException("未能解析 HAP 的 bundleName。")
+                    }
+                    log("bundle", bundleName)
+
+                    val materials: VersionRef = if (imported) {
+                        importedSelected
+                            ?: throw IllegalStateException("导入的签名材料不可用，请重新导入。")
+                    } else {
+                        val issued = onlineEngine.provisionOnline(
+                            ProvisionInputs(principalNow(), auth.getAppId(), udid, bundleName, deviceModel, force),
+                        )
+                        // 新写入的在线版本在进入签名/安装前同样重验，避免期间时钟到达边界或文件异常。
+                        verifyMaterialAtUse(issued, SOURCE_ONLINE)
+                        syncSharedMetadata()
+                        issued
+                    }
+                    // 原始文件名只用于展示和日志；签名输出由内部无空格 ID 派生，每次唯一，避免旧产物误判。
+                    val internalStem = sanitizeFileName(File(hapPath).nameWithoutExtension)
+                        .removeSuffix(".hap").ifEmpty { "hap" }
+                    val signedName = "${internalStem.take(48)}-signed-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.hap"
+                    val signedPath = File(signedBase(), signedName).absolutePath
+
+                    log("signing", hapName)
+                    try {
+                        transport.signHap(
+                            inputHap = hapPath,
+                            outputHap = signedPath,
+                            keyPath = materials.files.keyFile.absolutePath,
+                            certPath = materials.files.certFile.absolutePath,
+                            profilePath = materials.files.profileFile.absolutePath,
+                        )
+                        log("signed", "")
+
+                        val output = transport.install(target, signedPath)
+                        if (output.isNotEmpty()) log("output", output)
+                        SignResult(
+                            signedPath = signedPath,
+                            bundleName = bundleName,
+                            expiresAt = materials.meta.expiresAt,
+                        )
+                    } catch (e: Exception) {
+                        // 只回收本次新建的失败输出，不删除其他签名或任何有效材料。
+                        try {
+                            File(signedPath).delete()
+                        } catch (_: SecurityException) {
+                            // 清理失败不遮蔽原始签名/安装错误。
+                        }
+                        throw e
+                    }
+                } finally {
+                    logSink = { _, _ -> }
+                }
+            }
+        } finally {
+            signingActive.set(false)
         }
-
-        log("parsing_bundle", hapName)
-        val bundleName = transport.hapBundleName(hapPath)
-        if (bundleName.isEmpty()) {
-            throw IllegalStateException("未能解析 HAP 的 bundleName。")
-        }
-        log("bundle", bundleName)
-
-        val materialPaths = if (imported) paths else ensureMaterials(bundleName, udid, deviceModel, log)
-        val baseName = sanitizeFileName(if (hapName.endsWith(".hap")) hapName else "$hapName.hap")
-        val signedName = if (baseName.endsWith(".hap")) {
-            "${baseName.dropLast(4)}-signed.hap"
-        } else {
-            "$baseName-signed.hap"
-        }
-        val signedPath = File(paths.signedDir, signedName).absolutePath
-
-        log("signing", hapName)
-        transport.signHap(
-            inputHap = hapPath,
-            outputHap = signedPath,
-            keyPath = materialPaths.keyFile.absolutePath,
-            certPath = materialPaths.certFile.absolutePath,
-            profilePath = materialPaths.profileFile.absolutePath,
-        )
-        log("signed", "")
-
-        val output = transport.install(target, signedPath)
-        if (output.isNotEmpty()) log("output", output)
-        SignResult(signedPath = signedPath, bundleName = bundleName, expiresAt = profileExpiresAt())
     }
 }

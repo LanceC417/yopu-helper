@@ -41,6 +41,9 @@ interface HdcClient {
 
     suspend fun profileExpiry(profilePath: String): Long
 
+    /** 仅比较公钥，不输出私钥内容；失败抛出 HdcException。 */
+    suspend fun verifyMaterial(keyPath: String, certPath: String)
+
     suspend fun serviceAccountJwt(credentialJson: String): String
 
     fun oauthStart(port: Int, callbackPath: String, expectedState: String)
@@ -79,6 +82,8 @@ object NativeHdc {
     external fun importP12(p12Path: String, password: String, keyOut: String, certOut: String): String
 
     external fun profileExpiry(profilePath: String): String
+
+    external fun verifyMaterial(keyPath: String, certPath: String): String
 
     external fun serviceAccountJwt(credentialJson: String): String
 
@@ -163,6 +168,14 @@ class NativeHdcClient(context: Context) : HdcClient {
         mutex.withLock {
             val raw = NativeHdc.profileExpiry(profilePath).trim()
             raw.toLongOrNull() ?: throw HdcException("无法解析 Profile 有效期。")
+        }
+    }
+
+    override suspend fun verifyMaterial(keyPath: String, certPath: String) {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                NativeHdc.verifyMaterial(keyPath, certPath)
+            }
         }
     }
 
