@@ -87,6 +87,7 @@ pub struct HdcConfigView {
 #[serde(rename_all = "camelCase")]
 pub struct InstallResult {
     pub signed_hap_path: String,
+    pub expires_at: i64,
     pub message: String,
 }
 
@@ -113,7 +114,7 @@ fn emit_progress(app: &AppHandle, stage: &str, percent: u8, message: &str) {
 fn hdc_client(state: &AppState, override_path: Option<String>) -> AppResult<HdcClient> {
     let configured =
         override_path.or_else(|| state.persisted.lock().ok().and_then(|s| s.hdc_path.clone()));
-    HdcClient::discover(configured.as_deref())
+    HdcClient::discover(configured.as_deref(), state.signing_dir().join("hdc"))
 }
 
 fn sign_tool(state: &AppState) -> AppResult<SignTool> {
@@ -122,6 +123,9 @@ fn sign_tool(state: &AppState) -> AppResult<SignTool> {
         .lock()
         .ok()
         .and_then(|s| s.sign_tool_path.clone());
+    if configured.is_none() {
+        return Ok(SignTool::embedded());
+    }
     SignTool::discover(configured.as_deref())
 }
 
@@ -140,6 +144,7 @@ fn oauth_config(state: &AppState) -> AppResult<OAuthConfig> {
     };
     let client_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
         .ok()
+        .or_else(|| option_env!("YOPU_OAUTH_CLIENT_ID").map(str::to_owned))
         .filter(|v| !v.trim().is_empty())
         .or(stored_id)
         .unwrap_or_default();
@@ -195,6 +200,7 @@ fn oauth_config_view(state: &AppState) -> AppResult<OAuthConfigView> {
     };
     let env_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
         .ok()
+        .or_else(|| option_env!("YOPU_OAUTH_CLIENT_ID").map(str::to_owned))
         .map(|v| v.trim().to_string())
         .filter(|v| is_configured_client_id(v));
     let env_redirect = std::env::var("YOPU_OAUTH_REDIRECT_URI")
@@ -533,12 +539,11 @@ async fn connect_client_for(state: &AppState) -> AppResult<ConnectClient> {
         ))
     } else {
         let access_token = oauth_token_for_use(state, false).await?;
-        let config = oauth_config(state)?;
         Ok(ConnectClient::new(
             http,
             ConnectAuth::OAuth {
                 access_token,
-                client_id: config.client_id,
+                team_id: None,
             },
         ))
     }
@@ -1159,7 +1164,7 @@ fn require_app_id(state: &AppState) -> AppResult<String> {
     let app_id = app_id.trim().to_string();
     if app_id.is_empty() {
         return Err(AppError::Other(
-            "缺少 AGC 应用 ID（appId）：请先在第 2 步或设置中填写后再申请，本次未产生任何远程调用。"
+            "缺少 AGC 应用 ID（appId）：请在高级设置中检查服务账号配置，本次未产生任何远程调用。"
                 .into(),
         ));
     }
@@ -1285,7 +1290,8 @@ fn online_account_matches(state: &AppState) -> bool {
         (Some(auth), Some(app_id)) => {
             !auth.contains("unknown")
                 && auth == &tag
-                && guard.agc_app_id.as_deref() == Some(app_id.as_str())
+                && (auth.starts_with("oauth:")
+                    || guard.agc_app_id.as_deref() == Some(app_id.as_str()))
         }
         _ => false,
     }
@@ -1333,7 +1339,16 @@ fn online_snapshot(state: &AppState, device: &DeviceInfo) -> AppResult<OnlineSna
             "无法可靠识别当前登录账号，请重新登录或重新导入 Service Account 后再申请；旧材料已保留。".into(),
         ));
     }
-    let app_id = require_app_id(state)?;
+    let app_id = if current_auth_mode(state) == "oauth" {
+        state
+            .persisted
+            .lock()
+            .ok()
+            .and_then(|p| p.prepared_app_id.clone())
+            .ok_or_else(|| AppError::Other("请先选择应用进行签名。".into()))?
+    } else {
+        require_app_id(state)?
+    };
     Ok(OnlineSnapshot {
         principal,
         auth_mode: current_auth_mode(state),
@@ -1622,6 +1637,7 @@ fn reset_candidate_material(paths: &SigningPaths) -> AppResult<()> {
 
 async fn generate_online_candidate(
     state: &AppState,
+    client: &ConnectClient,
     staged: &SigningPaths,
     snapshot: &OnlineSnapshot,
     device: &DeviceInfo,
@@ -1630,7 +1646,6 @@ async fn generate_online_candidate(
 ) -> AppResult<(crate::online_store::OnlineMeta, String)> {
     let home = state.signing_dir();
     let reusable = find_reusable_certificate(state, snapshot, now)?;
-    let client = connect_client_for(state).await?;
     client.register_device(&device.udid, &device.model).await?;
     let device_id = client.find_device_id(&device.udid).await?;
 
@@ -1654,7 +1669,7 @@ async fn generate_online_candidate(
         let csr = tool
             .ensure_keypair_and_csr(staged, KEY_ALIAS, &password)
             .await?;
-        let issued = issue_fresh_certificate(staged, &password, &client, &csr, now).await?;
+        let issued = issue_fresh_certificate(staged, &password, client, &csr, now).await?;
         (password, issued, false)
     };
 
@@ -1724,11 +1739,33 @@ async fn prepare_signing_locked(
     state: &AppState,
     device: &DeviceInfo,
     force_refresh: bool,
+    bundle: &str,
 ) -> AppResult<SigningMaterial> {
-    // 本地预检全部在远程副作用之前：设备、账号主体、appId、工具自检。
-    let mut snapshot = online_snapshot(state, device)?;
+    require_device(device)?;
     let tool = sign_tool(state)?;
     tool.preflight().await?;
+    let mut client = connect_client_for(state).await?;
+    let principal = current_online_auth_tag(state);
+    let auth_mode = current_auth_mode(state);
+    if principal.contains("unknown") {
+        return Err(AppError::NotLoggedIn);
+    }
+    let app_id = if auth_mode == "oauth" {
+        client.resolve_app(bundle).await?
+    } else {
+        require_app_id(state)?
+    };
+    if principal != current_online_auth_tag(state) || auth_mode != current_auth_mode(state) {
+        return Err(AppError::Other(
+            "查询期间账号已变化，请重新确认安装。".into(),
+        ));
+    }
+    let snapshot = OnlineSnapshot {
+        principal,
+        auth_mode,
+        app_id,
+        device_hash: crate::sign::sha256_hex(device.udid.as_bytes()),
+    };
     // 普通调用允许复用已校验缓存；用户明确点击“立即续期”时跳过命中，
     // 重新申请 Profile（仍可复用同一账号/应用下仍有效的证书与密钥）。
     if !force_refresh {
@@ -1743,15 +1780,6 @@ async fn prepare_signing_locked(
             });
         }
     }
-    if snapshot.auth_mode == "oauth" {
-        // 命中失败后即将访问远端：先把临期 access_token 刷新好，再固定主体快照。
-        // 刷新可能轮换 refresh_token，不能拿刷新前的指纹申请、再用刷新后的指纹提交。
-        let before = snapshot.principal.clone();
-        ensure_oauth_token(state, false).await?;
-        if current_online_auth_tag(state) != before {
-            snapshot = online_snapshot(state, device)?;
-        }
-    }
     let home = state.signing_dir();
     let stage = crate::online_store::stage_online(&home)?;
     let staged = SigningPaths {
@@ -1762,7 +1790,8 @@ async fn prepare_signing_locked(
         dir: stage.clone(),
     };
     let now = now_unix();
-    let generated = generate_online_candidate(state, &staged, &snapshot, device, &tool, now).await;
+    let generated =
+        generate_online_candidate(state, &client, &staged, &snapshot, device, &tool, now).await;
     let (meta, key_password) = match generated {
         Ok(value) => value,
         Err(err) => {
@@ -1794,7 +1823,8 @@ async fn prepare_signing_locked(
                 .clone();
             if mode_now != saved.auth_mode
                 || principal_now != saved.principal
-                || app_now.as_deref().map(str::trim) != Some(saved.app_id.as_str())
+                || (mode_now != "oauth"
+                    && app_now.as_deref().map(str::trim) != Some(saved.app_id.as_str()))
             {
                 return Err(AppError::Other(
                     "申请期间登录账号、认证方式或 AGC 应用 ID 已变更，本次新材料未提交，原有材料保持不变。"
@@ -1833,43 +1863,21 @@ async fn prepare_signing_locked(
     })
 }
 
-/// 第 2 步：本地预检 → 复用已校验在线缓存，或生成独立候选 → 申请 Profile → 校验后原子提交。
-/// 任意失败只清理本次候选；旧版本文件、口令、元数据和有效 Profile 均保留。
-#[tauri::command]
-pub async fn prepare_signing(
-    state: State<'_, AppState>,
-    device: DeviceInfo,
-    force_refresh: Option<bool>,
-) -> AppResult<SigningMaterial> {
-    let force_refresh = force_refresh.unwrap_or(false);
-    // 防重入：已有申请/签名/安装任务时立即拒绝，不排队、不重复请求证书或 Profile。
-    let _operation = state.inner().operations.try_lock().map_err(|_| {
-        AppError::Other("已有签名申请、签名或安装任务正在进行，请等待完成后再重试。".into())
-    })?;
-    let mut result = prepare_signing_locked(state.inner(), &device, force_refresh).await;
-    if matches!(result, Err(AppError::NotLoggedIn)) && current_auth_mode(state.inner()) == "oauth" {
-        // 仅 access_token 失效（401）时强制续期并重试一次；网络/500/配额等绝不触发重签。
-        match ensure_oauth_token(state.inner(), true).await {
-            Ok(_) => result = prepare_signing_locked(state.inner(), &device, force_refresh).await,
-            Err(err) => result = Err(err),
-        }
-    }
-    result
-}
-
-/// 第 3 步：解析 HAP 包信息。
+/// 选包时只读取元数据，用户确认安装后才申请。
 #[tauri::command]
 pub fn parse_hap(path: String) -> AppResult<HapInfo> {
     parse_hap_file(&path)
 }
 
-/// 第 4 步：签名并安装，进度通过 install-progress 事件推送。
+/// 按选定的 HAP 自动准备签名并安装，进度通过 install-progress 事件推送。
 #[tauri::command]
 pub async fn sign_and_install(
     app: AppHandle,
     state: State<'_, AppState>,
     device: DeviceInfo,
     hap_path: String,
+    expected_hash: String,
+    force_refresh: Option<bool>,
 ) -> AppResult<InstallResult> {
     // 防重入：申请、签名和安装共享同一操作锁；重复点击不会重复提交安装/远程申请。
     let _operation = state.inner().operations.try_lock().map_err(|_| {
@@ -1878,6 +1886,15 @@ pub async fn sign_and_install(
     // 先校验包、设备与登录态，避免签到一半才发现问题
     require_device(&device)?;
     let hap = parse_hap_file(&hap_path)?;
+    if hap.sha256 != expected_hash {
+        return Err(AppError::InvalidHap(
+            "原安装包已变化，请重新选择并确认版本。".into(),
+        ));
+    }
+    let hdc = hdc_client(&state, None)?;
+    if hdc.device_info(&device.target).await?.udid != device.udid {
+        return Err(AppError::Other("目标设备已变化，请重新连接。".into()));
+    }
     let (source, imported_alias) = {
         let persisted = state
             .persisted
@@ -1897,10 +1914,23 @@ pub async fn sign_and_install(
     let verified_online = if imported {
         None
     } else {
+        emit_progress(&app, "prepare", 5, "正在检查账号和应用授权…");
+        let prepared = prepare_signing_locked(
+            state.inner(),
+            &device,
+            force_refresh.unwrap_or(false),
+            &hap.bundle_name,
+        )
+        .await?;
         let snapshot = online_snapshot(state.inner(), &device)?;
+        if parse_hap_file(&hap_path)? != hap || prepared.profile_expires_at <= now_unix() {
+            return Err(AppError::Other(
+                "安装包已变化或签名已过期，请重新选择。".into(),
+            ));
+        }
         Some(usable_online(state.inner(), &snapshot)?.ok_or_else(|| {
             AppError::Other(
-                "当前账号、认证方式、应用 ID 或目标设备没有可用的在线签名材料，请返回第 2 步重新申请（旧材料已保留）。"
+                "当前账号、认证方式、应用 ID 或目标设备没有可用的在线签名材料，请重新确认安装（旧材料已保留）。"
                     .into(),
             )
         })?)
@@ -1938,20 +1968,34 @@ pub async fn sign_and_install(
             .ok_or_else(|| AppError::Other("在线签名材料未通过校验，请重新申请。".into()))?;
         (usable.paths, KEY_ALIAS.to_string(), usable.password)
     };
-    let tool = sign_tool(&state)?;
+    let tool = if crate::sign::is_embedded_key(&paths.keystore)? {
+        SignTool::embedded()
+    } else {
+        let configured = state
+            .persisted
+            .lock()
+            .ok()
+            .and_then(|s| s.sign_tool_path.clone());
+        SignTool::discover(configured.as_deref())?
+    };
     let out_path = fresh_signed_output_path(&hap_path);
 
+    let verified_expiry =
+        crate::sign::validate_profile_bytes(&std::fs::read(&paths.profile)?, now_unix())?;
     emit_progress(&app, "sign", 20, "正在签名…");
     tool.sign_hap(&paths, &alias, &key_password, &hap_path, &out_path)
         .await?;
 
     emit_progress(&app, "install", 60, "正在安装到设备…");
-    let hdc = hdc_client(&state, None)?;
+    if hdc.device_info(&device.target).await?.udid != device.udid {
+        return Err(AppError::Other("目标设备已变化，未发送安装包。".into()));
+    }
     hdc.install(&device.target, &out_path.to_string_lossy())
         .await?;
 
     emit_progress(&app, "done", 100, "安装完成");
     Ok(InstallResult {
+        expires_at: verified_expiry,
         signed_hap_path: out_path.to_string_lossy().to_string(),
         message: format!(
             "{} {} 已安装到 {}。",

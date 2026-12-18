@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HapInfo {
     pub path: String,
@@ -16,6 +16,7 @@ pub struct HapInfo {
     pub module_name: String,
     pub device_types: Vec<String>,
     pub file_size: u64,
+    pub sha256: String,
 }
 
 /// module.json 的最小结构（只取需要的字段，其余忽略）。
@@ -51,7 +52,13 @@ pub fn parse_hap(path: &str) -> AppResult<HapInfo> {
         return Err(AppError::InvalidHap(format!("文件不存在：{path}")));
     }
     let file_size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let file = std::fs::File::open(p)?;
+    use sha2::Digest;
+    use std::io::Seek;
+    let mut file = std::fs::File::open(p)?;
+    let mut hash=sha2::Sha256::new();
+    std::io::copy(&mut file,&mut hash)?;
+    let sha256=format!("{:x}",hash.finalize());
+    file.rewind()?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| AppError::InvalidHap(format!("不是有效的 zip/HAP 包（{e}）")))?;
 
@@ -79,6 +86,7 @@ pub fn parse_hap(path: &str) -> AppResult<HapInfo> {
         module_name,
         device_types,
         file_size,
+        sha256,
     })
 }
 

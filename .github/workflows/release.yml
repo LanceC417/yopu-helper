@@ -51,7 +51,7 @@ jobs:
 
       - name: Build macOS dmg
         if: runner.os == 'macOS'
-        run: npm --prefix apps/desktop run tauri -- build --bundles dmg
+        run: npm run desktop:dmg
 
       - name: Build Windows installers
         if: runner.os == 'Windows'

@@ -15,14 +15,9 @@
 
 ## 桌面端
 
-macOS / Windows 端把 hdc 作为子进程调用：
+macOS 和 Windows 默认在应用进程内运行 `yopu-hdc-transport`。连接密钥留在本机，设备列表、无线连接、读取 UDID 和安装使用相同的连接客户端。桌面 USB 使用 libusb，实际可用性取决于系统驱动和设备授权。
 
-- 自动在 DevEco Studio、OpenHarmony SDK 的常见安装路径中查找 `hdc`；
-- 支持 USB 与无线调试（`IP:端口`）；
-- 安装使用 `hdc -t <target> install -r <path>`；
-- hdc 不存在或执行失败时给出中文错误提示。
-
-桌面端不打包 hdc 二进制，用户随 DevEco Studio 安装即可获得。
+设置中指定可执行文件可以切换为外部 hdc。路径失效时会提示清空设置，保存后恢复内置连接。
 
 ## Android
 

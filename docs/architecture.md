@@ -27,22 +27,22 @@ flowchart LR
 
 | 宿主 | 实现 | hdc 接入方式 | 签名方式 |
 | --- | --- | --- | --- |
-| macOS | Tauri 2 + Vue 3 + Rust | 调用本机 hdc 子进程（可在设置中指定路径） | 子进程调用 hap-sign-tool |
-| Windows | Tauri 2 + Vue 3 + Rust | 调用本机 hdc 子进程（可在设置中指定路径） | 子进程调用 hap-sign-tool |
+| macOS | Tauri 2 + Vue 3 + Rust | 内置 Rust HDC，支持指定外部路径 | 在线使用内置 Rust 核心，离线导入使用 hap-sign-tool |
+| Windows | Tauri 2 + Vue 3 + Rust | 内置 Rust HDC，支持指定外部路径 | 在线使用内置 Rust 核心，离线导入使用 hap-sign-tool |
 | Android | Kotlin + Jetpack Compose | JNI + Rust hdc 核心，应用进程内 TCP，随 APK 打包 | 内置纯 Rust HAP v1/v2/v3 签名核心 |
 | HarmonyOS | ArkTS 原生 | NAPI + Rust hdc 核心，应用进程内 TCP，随 HAP 打包 | 内置纯 Rust HAP v1/v2/v3 签名核心 |
 
-移动端共用 `apps/harmony/native/hdc_transport`（MIT 改编的 hdc 传输库）与 `apps/harmony/native/hdc_bridge`（Rust 静态库：hdc FFI、P-256/ECDSA 签名、HAP v1/v2/v3 签名块、PKCS#12 解析、Profile 有效期解析、Service Account PS256 JWT），分别通过 NAPI 与 JNI 暴露给 ArkTS / Kotlin。详见 [hdc.md](hdc.md)。
+四端共用 `apps/harmony/native/hdc_transport`（MIT 改编的 hdc 传输库）与 `apps/harmony/native/hdc_bridge`（Rust 静态库：hdc FFI、P-256/ECDSA 签名、HAP v1/v2/v3 签名块、PKCS#12 解析、Profile 有效期解析、Service Account PS256 JWT），桌面直接使用 Rust，移动端分别通过 NAPI 与 JNI 暴露给 ArkTS / Kotlin。详见 [hdc.md](hdc.md)。
 
 ## 统一流程
 
 下图以在线申请为例。导入已有材料时跳过 AGC 申请。
 
-1. **连接目标**：发现设备，或输入 `IP:端口`；读取 UDID、型号、系统版本。
-2. **准备签名**：选择 Service Account 或 OAuth 登录用户自己的华为开发者账号，注册目标 UDID，申请调试证书与 Profile；也可导入 DevEco 生成的本地签名材料离线签名。
-3. **选择 HAP**：解析包名、版本、模块、设备类型与大小。
-4. **签名安装**：用调试证书和 Profile 签名 HAP，通过 hdc 安装到目标设备。
-5. **续期**：Profile 到期前提醒并重新申请（移动端还会提示并引导重新导入），避免已安装应用无法启动。
+1. 选择并解析 HAP，保留原始包名。
+2. 连接目标并确认设备。登录华为账号或使用已配置的签名来源。
+3. 点击安装。OAuth 模式先查询团队和对应应用，确认唯一匹配后才申请材料。
+4. 本地签名并安装，记录应用、目标设备摘要与到期时间。
+5. 续签时核对原应用和设备，重新申请 Profile 并安装，比较到期时间。
 
 ```mermaid
 sequenceDiagram
@@ -51,6 +51,7 @@ sequenceDiagram
     participant A as 华为 AGC
     H->>T: hdc 连接 / 读取 UDID
     H->>A: Service Account JWT 或 OAuth 登录（用户账号）
+    H->>A: OAuth 模式查询团队和应用 ID
     H->>A: 注册 UDID、申请调试证书与 Profile
     A-->>H: 证书 + Profile
     H->>H: 本地签名 HAP（v1/v2/v3）
@@ -60,7 +61,7 @@ sequenceDiagram
 
 ## 安全与隐私
 
-- 用户自行提供 Service Account、OAuth 配置或本地签名材料。OAuth 登录在华为页面完成，工具不接触用户密码。
+- 可预置获批的 OAuth 公开客户端 ID。服务账号和本地签名材料由使用者自行提供。OAuth 登录在华为页面完成，工具不接触用户密码。
 - 桌面端使用系统钥匙串，Android 使用 Keystore 加密，HarmonyOS 使用 AssetStoreKit。签名私钥留在宿主。
 - 账号恢复与材料校验分别进行。恢复失败时暂停签名安装，防止跨账号使用旧材料。详细规则见[签名说明](signing.md)。
 - 日志默认脱敏：不输出 token、完整 UDID、证书内容。

@@ -3,7 +3,6 @@ package com.yopu.helper.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -47,8 +46,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yopu.helper.R
@@ -76,9 +78,24 @@ fun HelperScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val history = remember { context.getSharedPreferences("install_history", android.content.Context.MODE_PRIVATE) }
+    var recent by remember { mutableStateOf(readRecent(history)) }
+    fun rememberRecent(rows: List<RecentApp>) {
+        recent = rows.take(30)
+        val entries = org.json.JSONArray()
+        recent.forEach { row ->
+            entries.put(org.json.JSONObject().put("bundle", row.bundle).put("file", row.file)
+                .put("device", row.device).put("model", row.model).put("expires", row.expires))
+        }
+        history.edit().putString("recent", entries.toString()).apply()
+    }
     val scope = rememberCoroutineScope()
     val signingReady = signing.hasCredentials()
-    val importedReady = signing.isImportedReady()
+    var advanced by remember { mutableStateOf(false) }
+    var loginMode by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    val zh = strings.settings == "设置"
+    fun text(cn: String, en: String) = if (zh) cn else en
     val importedActive = signing.activeSigningSource() == SOURCE_IMPORTED
     val authMode = auth.getAuthMode()
 
@@ -113,9 +130,9 @@ fun HelperScreen(
         }
     }
 
-    fun startSignAndInstall(forceRenew: Boolean = false) {
+    fun startSignAndInstall(previous: RecentApp? = null) {
         val target = device ?: return
-        val file = hapFile ?: return
+        val file = if (previous == null) hapFile ?: return else java.io.File(context.filesDir, "hap/" + previous.file)
         if (busy) return
         scope.launch {
             busy = true
@@ -127,21 +144,33 @@ fun HelperScreen(
                     error = strings.installHintChanged
                     return@launch
                 }
-                if (forceRenew) {
+                if (previous != null) {
+                    check(file.isFile) { text("请重新选择原安装包。", "Select the original package again.") }
                     signing.invalidateProfile()
                 }
                 val eventLog: EventLog = { event, detail ->
                     handleSigningLog(event, detail)
                 }
-                signing.signAndInstall(
+                val result = signing.signAndInstall(
                     target = target.target,
                     deviceModel = target.model,
                     hapPath = file.absolutePath,
                     hapName = file.name,
+                    expectedDevice = previous?.device,
+                    expectedBundle = previous?.bundle,
                     log = eventLog,
                 )
-                installed = true
-                message = if (forceRenew) strings.renewDone else strings.signInstallDone
+                installed = previous == null
+                if (result.deviceId.isNotEmpty()) {
+                    val row = RecentApp(result.bundleName, file.name, result.deviceId, target.model, result.expiresAt)
+                    rememberRecent(listOf(row) + recent.filterNot { it.bundle == row.bundle && it.device == row.device })
+                }
+                message = if (previous != null && result.expiresAt <= previous.expires) {
+                    text("已安装，签名有效期未延长。", "Installed. Signature expiry did not extend.")
+                } else if (result.expiresAt > 0) {
+                    val date = java.time.Instant.ofEpochSecond(result.expiresAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                    text("安装成功 · 签名有效至 $date", "Installed · Signed until $date")
+                } else strings.signInstallDone
                 log(message ?: strings.signInstallDone)
             } catch (e: Exception) {
                 error = e.message ?: strings.signInstallFailed
@@ -173,13 +202,27 @@ fun HelperScreen(
         }
     }
 
-    val currentStep = when {
-        device == null -> 1
-        hapInfo == null -> 2
-        else -> 3
-    }
     val addressConfirmed = vm.isAddressConfirmed()
-    val stepDone = listOf(device != null, hapInfo != null, installed && addressConfirmed)
+    LaunchedEffect(loginMode) {
+        if (loginMode != "auto") return@LaunchedEffect
+        try {
+            while (loginMode == "auto") {
+                delay(700)
+                val outcome = auth.pollLogin()
+                if (outcome.kind == "pending") continue
+                if (outcome.kind == "success") message = strings.loginDone
+                else error = outcome.message.ifEmpty { strings.signingNeedLogin }
+                loginMode = ""
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            error = e.message
+            loginMode = ""
+        }
+    }
+    DisposableEffect(auth) {
+        onDispose { if (loginMode == "auto") auth.cancelLogin() }
+    }
 
     Scaffold(
         topBar = {
@@ -246,7 +289,7 @@ fun HelperScreen(
                 }
             }
 
-            if (renewal.status == "due" || renewal.status == "expired") {
+            if (renewal.source == "imported" && (renewal.status == "due" || renewal.status == "expired")) {
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -262,56 +305,66 @@ fun HelperScreen(
                             },
                             fontWeight = FontWeight.SemiBold,
                         )
-                        if (renewal.source == "imported") {
                             Text(strings.renewalHintImported, style = MaterialTheme.typography.bodySmall)
                             Button(onClick = onOpenSettings) {
                                 Text(strings.renewGoSettings)
                             }
-                        } else {
-                            if (device == null || hapFile == null) {
-                                Text(strings.renewNotReady, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Button(
-                                onClick = { startSignAndInstall(true) },
-                                enabled = !busy && device != null && hapFile != null && vm.isAddressConfirmed(),
-                            ) {
-                                Text(strings.renewNow)
-                            }
-                        }
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp)
-                    .clickable(enabled = !signingReady) { onOpenSettings() },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (signingReady) {
-                        when {
-                            importedActive -> strings.signingReadyImported
-                            authMode == AUTH_MODE_SERVICE_ACCOUNT -> strings.signingReadyServiceAccount
-                            else -> strings.signingReady
-                        }
-                    } else {
-                        strings.signingNeedLogin
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
+            SectionCard(strings.pickTitle) {
+                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
+                    Text(strings.pickButton)
+                }
+                hapInfo?.let { info ->
+                    HorizontalDivider()
+                    InfoRow(strings.file, info.fileName)
+                    InfoRow(strings.bundle, info.bundleName)
+                    InfoRow(strings.versionLabel, "${info.versionName}（${info.versionCode}）")
+                    InfoRow(strings.size, formatSize(info.fileSize))
+                }
             }
 
-            StepRow(
-                labels = listOf(strings.stepConnect, strings.stepPick, strings.stepInstall),
-                currentStep = currentStep,
-                done = stepDone,
-            )
-
+            if (!signingReady) {
+                SectionCard(strings.accountSection) {
+                    if (loginMode == "auto") {
+                        Text(strings.signingInWaiting)
+                        OutlinedButton(onClick = { auth.cancelLogin(); loginMode = "" }) { Text(strings.cancel) }
+                    } else if (loginMode == "manual") {
+                        OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text(strings.manualCodeLabel) })
+                        Button(enabled = !busy && code.isNotBlank(), onClick = {
+                            scope.launch {
+                                busy = true
+                                error = null
+                                try {
+                                    auth.submitCode(code.trim())
+                                    code = ""
+                                    loginMode = ""
+                                    message = strings.loginDone
+                                } catch (e: Exception) {
+                                    error = e.message
+                                } finally { busy = false }
+                            }
+                        }) { Text(strings.confirmLogin) }
+                        OutlinedButton(enabled = !busy, onClick = { code = ""; loginMode = "" }) { Text(strings.cancel) }
+                    } else if (auth.isConfigured() && authMode != AUTH_MODE_SERVICE_ACCOUNT) {
+                        Button(enabled = !busy, onClick = {
+                            error = null
+                            try { loginMode = auth.beginLogin() } catch (e: Exception) { error = e.message }
+                        }) { Text(strings.signInHuawei) }
+                    } else {
+                        Text(text("此版本尚未配置华为登录。可在设置中使用已有签名。", "Huawei sign-in is unavailable. Use existing signing files in Settings."))
+                        OutlinedButton(enabled = !busy, onClick = onOpenSettings) { Text(strings.settings) }
+                    }
+                }
+            } else {
+                Text(when {
+                    importedActive -> strings.signingReadyImported
+                    authMode == AUTH_MODE_SERVICE_ACCOUNT -> strings.signingReadyServiceAccount
+                    else -> strings.accountStatusLoggedIn
+                }, style = MaterialTheme.typography.bodySmall)
+            }
             SectionCard(strings.connectTitle) {
                 Text(
                     strings.connectDesc,
@@ -368,23 +421,6 @@ fun HelperScreen(
                 }
             }
 
-            SectionCard(strings.pickTitle) {
-                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
-                    Text(strings.pickButton)
-                }
-                hapInfo?.let { info ->
-                    HorizontalDivider()
-                    InfoRow(strings.file, info.fileName)
-                    InfoRow(strings.bundle, info.bundleName)
-                    InfoRow(strings.versionLabel, "${info.versionName}（${info.versionCode}）")
-                    if (info.moduleName.isNotBlank()) InfoRow(strings.module, info.moduleName)
-                    if (info.deviceTypes.isNotEmpty()) {
-                        InfoRow(strings.deviceTypes, info.deviceTypes.joinToString("、"))
-                    }
-                    InfoRow(strings.size, formatSize(info.fileSize))
-                }
-            }
-
             SectionCard(strings.installTitle) {
                 val target = device
                 val file = hapFile
@@ -407,44 +443,49 @@ fun HelperScreen(
                     )
                 }
                 Button(
-                    onClick = { startSignAndInstall(false) },
+                    onClick = { startSignAndInstall() },
                     enabled = !busy && hdc.available && signingReady && target != null && file != null && installArmed,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(strings.signAndInstall)
                 }
-                OutlinedButton(
-                    onClick = {
-                        if (target != null && file != null) {
-                            scope.launch {
-                                busy = true
-                                error = null
-                                message = null
-                                installed = false
-                                try {
-                                    // 直接安装也必须重新核验当前已确认目标，不能沿用旧按钮闭包。
-                                    if (!vm.isAddressConfirmed()) {
-                                        error = strings.installHintChanged
-                                        return@launch
+                OutlinedButton(onClick = { advanced = !advanced }) {
+                    Text(if (advanced) text("收起高级选项","Hide advanced options") else text("高级选项","Advanced options"))
+                }
+                if (advanced) {
+                    OutlinedButton(
+                        onClick = {
+                            if (target != null && file != null) {
+                                scope.launch {
+                                    busy = true
+                                    error = null
+                                    message = null
+                                    installed = false
+                                    try {
+                                        // 直接安装也必须重新核验当前已确认目标，不能沿用旧按钮闭包。
+                                        if (!vm.isAddressConfirmed()) {
+                                            error = strings.installHintChanged
+                                            return@launch
+                                        }
+                                        log(strings.logInstalling.format(file.name))
+                                        val output = withContext(Dispatchers.IO) { hdc.install(target.target, file.absolutePath) }
+                                        if (output.isNotBlank()) log(output.trim())
+                                        installed = true
+                                        message = strings.installDone
+                                        log(strings.logInstallDone)
+                                    } catch (e: Exception) {
+                                        error = e.message ?: strings.installFailed
+                                    } finally {
+                                        busy = false
                                     }
-                                    log(strings.logInstalling.format(file.name))
-                                    val output = withContext(Dispatchers.IO) { hdc.install(target.target, file.absolutePath) }
-                                    if (output.isNotBlank()) log(output.trim())
-                                    installed = true
-                                    message = strings.installDone
-                                    log(strings.logInstallDone)
-                                } catch (e: Exception) {
-                                    error = e.message ?: strings.installFailed
-                                } finally {
-                                    busy = false
                                 }
                             }
-                        }
-                    },
-                    enabled = !busy && hdc.available && target != null && file != null && installArmed,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(strings.directInstall)
+                        },
+                        enabled = !busy && hdc.available && target != null && file != null && installArmed,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(strings.directInstall)
+                    }
                 }
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -457,7 +498,23 @@ fun HelperScreen(
                 }
             }
 
-            SectionCard(strings.logsTitle) {
+            if (recent.isNotEmpty()) SectionCard(text("我的应用","My apps")) {
+                recent.forEach { row ->
+                    val expiry = java.time.Instant.ofEpochSecond(row.expires).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                    Text(row.bundle, fontWeight = FontWeight.Medium)
+                    Text(row.model + text(" · 有效至 ", " · Valid until ") + expiry, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { startSignAndInstall(row) },
+                            enabled = !busy && !importedActive && signingReady && addressConfirmed && hdc.available) {
+                            Text(text("一键续签", "Renew"))
+                        }
+                        OutlinedButton(enabled = !busy, onClick = { rememberRecent(recent - row) }) {
+                            Text(text("移除记录", "Forget"))
+                        }
+                    }
+                }
+            }
+            if (advanced) SectionCard(strings.logsTitle) {
                 if (logs.isEmpty()) {
                     Text(
                         strings.noLogs,
@@ -481,77 +538,6 @@ fun HelperScreen(
                 strings.footer,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun StepRow(labels: List<String>, currentStep: Int, done: List<Boolean>) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.forEachIndexed { index, label ->
-            val number = index + 1
-            StepChip(
-                number = number,
-                label = label,
-                active = currentStep == number && !done[index],
-                done = done[index],
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun StepChip(
-    number: Int,
-    label: String,
-    active: Boolean,
-    done: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val container = when {
-        active -> MaterialTheme.colorScheme.primary
-        done -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surface
-    }
-    val content = when {
-        active -> MaterialTheme.colorScheme.onPrimary
-        done -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val border = when {
-        active -> MaterialTheme.colorScheme.primary
-        done -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
-        color = container,
-        contentColor = content,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 6.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                number.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
             )
         }
     }
@@ -590,3 +576,15 @@ internal fun InfoRow(label: String, value: String) {
 
 private fun formatSize(bytes: Long): String =
     String.format(Locale.getDefault(), "%.2f MB", bytes / 1024.0 / 1024.0)
+
+private data class RecentApp(val bundle: String, val file: String, val device: String, val model: String, val expires: Long)
+
+private fun readRecent(history: android.content.SharedPreferences): List<RecentApp> = runCatching {
+    val rows = org.json.JSONArray(history.getString("recent", "[]"))
+    (0 until minOf(30, rows.length())).mapNotNull { index ->
+        val item = rows.optJSONObject(index) ?: return@mapNotNull null
+        val file = item.optString("file")
+        if (!file.matches(Regex("hap-[0-9]+-[0-9]+[.]hap"))) return@mapNotNull null
+        RecentApp(item.getString("bundle"), file, item.getString("device"), item.getString("model"), item.getLong("expires"))
+    }
+}.getOrDefault(emptyList())

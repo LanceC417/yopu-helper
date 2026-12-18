@@ -8,7 +8,7 @@ pub type AppResult<T> = Result<T, AppError>;
 #[derive(Debug, Error)]
 pub enum AppError {
     /// 本机找不到 hdc 可执行文件
-    #[error("未找到 hdc 工具。请安装 DevEco Studio 或 OpenHarmony SDK，并确保 hdc 在 PATH 中；也可以在设置里手动指定 hdc 路径。")]
+    #[error("找不到指定的 hdc。请在设置里清空路径并保存，恢复内置连接。")]
     HdcNotFound,
 
     /// hdc 子进程执行失败（非零退出码）
@@ -30,11 +30,11 @@ pub enum AppError {
     DeviceDisconnected,
 
     /// 未登录华为账号
-    #[error("尚未登录华为账号，请先完成第 2 步登录。")]
+    #[error("登录已失效，请重新登录华为账号。")]
     NotLoggedIn,
 
     /// 未配置 OAuth 应用标识
-    #[error("尚未配置华为 OAuth client_id。请在应用设置中填写你在华为开发者联盟创建的应用的 client_id，或设置环境变量 YOPU_OAUTH_CLIENT_ID。")]
+    #[error("此版本尚未配置华为登录。可在设置中使用已有签名材料。")]
     OauthConfigMissing,
 
     /// OAuth 失败

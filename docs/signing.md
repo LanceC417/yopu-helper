@@ -13,7 +13,7 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 | 私钥 | 本地生成，保存在宿主应用数据目录，不上传 |
 | 调试证书 `.cer` | 用本地 CSR 向华为 AGC 申请 |
 | 调试 Profile `.p7b` | 绑定证书、包名与目标设备 UDID，含有效期 |
-| 签名后的 HAP | 桌面端由 hap-sign-tool 签名；移动端由内置 Rust 签名核心签名 |
+| 签名后的 HAP | 四端在线流程使用内置 Rust 核心，桌面离线导入使用 hap-sign-tool |
 
 ## 有效期与提醒
 
@@ -25,13 +25,19 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 
 ## 认证方式
 
-四端均支持两种认证方式，可在设置页切换。
+### 华为账号登录
 
-### Service Account（推荐）
+维护者需先确认[平台 OAuth 授权](https://developer.huawei.com/consumer/en/doc/appgallery-connect-guides/agcapi-getstarted-0000001111845114/)、回调地址、应用查询及[调试 Profile 申请](https://developer.huawei.com/consumer/en/doc/app/agc-help-provision-api-apply-provision-0000002271000689/)权限。客户端请求 AGC 的 `publish` 和 `develop` 授权范围。默认仓库未配置获批的客户端，真实账号尚待联调。
+
+**待验证的接口组合**　[鸿蒙包名查询](https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-appid-list-0000002271000617/)列出服务账号和 API 客户端，支持类型 7。[通用查询文档](https://developer.huawei.com/consumer/en/doc/appgallery-connect-references/agcapi-appid-list-0000001111845086/)列出 OAuth 请求头，但没有列出类型 7。需向华为确认平台 OAuth 是否可查鸿蒙应用，以及相应的设备、证书和 Profile 权限。查询失败时停止申请，不自动切换账号。
+
+桌面与 Android 构建可读取 `YOPU_OAUTH_CLIENT_ID`，鸿蒙通过 `entry/src/main/resources/base/element/string.json` 的 `oauth_client_id` 设置公开标识。禁止将客户端密钥或服务账号私钥打入安装包。
+
+### Service Account（开发者选项）
 
 用户在华为开发者联盟创建服务账号并下载私有密钥 JSON（含 `key_id`、`private_key`、`sub_account`、可选 `token_uri`），同时填写 AGC 项目应用 `appId`。应用本地用私钥签发 PS256 JWT（有效期 1 小时），作为 `Authorization: Bearer <JWT>` 调用 Connect API。私钥 JSON 存入系统安全存储，绝不上传。
 
-### OAuth 授权码（兼容旧配置）
+### OAuth 回调与令牌
 
 用户在系统浏览器完成华为 OAuth 登录，工具不接触密码。登录后保存 `access_token` 与 `refresh_token`：
 
@@ -43,15 +49,11 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 
 ## 自动化申请流程
 
-1. 在设置中选择 Service Account 或 OAuth 并完成配置；也可导入本地签名材料直接离线签名。
-2. 通过 hdc 读取目标设备 UDID。
-3. 在用户账号下注册该 UDID。
-4. 本地生成密钥对与 CSR。
-5. 向 AGC 申请调试证书。
-6. 按包名 + UDID 申请调试 Profile。
-7. 本地签名 HAP（桌面端调用 hap-sign-tool，移动端调用内置 Rust 签名核心）。
-8. 通过 hdc 安装到目标设备。
-9. 记录到期时间，到期前提醒续期。
+1. 读取 HAP 包名，通过内置 HDC 读取目标设备 UDID。
+2. OAuth 模式查询团队，按包名筛选 HarmonyOS 应用。如果返回的是显示名，再查应用详情核对团队、应用 ID 和包名。团队或应用不唯一时停止。服务账号沿用显式配置的应用 ID。
+3. 检查已有签名材料。需要申请时注册或查询设备、复用证书或在本机生成密钥和 CSR 申请证书。
+4. 用设备 ID、证书 ID 和应用 ID 申请调试 Profile，校验材料并在宿主本机签名。
+5. 安装成功后保存记录。续签会重新请求 Profile，签发时间未延长时给出提示。
 
 ## AGC 官方接口与配额
 
@@ -60,6 +62,9 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 | 步骤 | 接口 |
 | --- | --- |
 | 转换 / 获取令牌（OAuth） | `POST https://oauth-login.cloud.huawei.com/oauth2/v3/token` |
+| OAuth 查询团队 | `GET /ups/user-permission-service/v1/user-team-list` |
+| 按包名查询应用 | `GET /publish/v2/appid-list?packageName=…&packageTypes=7` |
+| 核对应用归属 | `GET /cds/app-distirbution/v1/all/app-brief-info/list?appId=…` |
 | 注册设备 | `POST /publish/v2/device` |
 | 分页查询设备 ID | `GET /publish/v2/device/list` |
 | 申请调试证书 | `POST /publish/v3/cert` |
@@ -95,14 +100,14 @@ UDID 可在目标设备开启开发者模式与 USB 调试后，通过宿主端�
 - **验证范围**。通过本地格式、摘要或密钥匹配检查，仍需验证华为签发链及 Profile 对证书、包名和设备的绑定。合成样本无法证明真机可安装。
 - 安装包使用原始 `bundleName`。更改应用展示名不会改写包名。变更包名后需要重新申请 Profile。
 
-## 移动端签名
+## 内置签名
 
-桌面端调用 `hap-sign-tool.jar`；移动端没有 JRE，因此签名核心以纯 Rust 实现并编译进内置 hdc 动态库，通过 NAPI / JNI 暴露给 ArkTS / Kotlin：
+桌面在线签名和移动端签名共用 Rust 核心。移动端通过 NAPI / JNI 调用。
 
 - P-256 密钥对与 CSR 生成、ECDSA-SHA256 签名。
 - HAP v1 签名：ZIP EOCD 解析与旧签名块剥离、1 MiB 分块摘要、`unsignedHapDigest` 小端编码、PKCS#7/CMS SignedData 构造、Profile 块（`0x20000002`）与签名方案块（`0x20000000`）及尾部签名块。
 - HAP v2 / v3 按 `compatibleVersion` 选择签名格式，生成 fs-verity Merkle 树及代码签名块，并重写 ZIP 对齐和摘要。
-- 已知限制：仅支持 P-256 / ECDSA；不支持 ZIP64 HAP；未实现 `pluginId` 相关字段。遇到上述 HAP 时请改用桌面端 hap-sign-tool。
+- 已知限制：仅支持 P-256 / ECDSA；不支持 ZIP64 HAP；未实现 `pluginId` 相关字段。上述 HAP 需要另行使用支持该格式的签名工具。
 
 ## 凭据存储
 

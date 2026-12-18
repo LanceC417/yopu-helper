@@ -1,6 +1,6 @@
-//! hdc（OpenHarmony Device Connector）子进程封装。
+//! 内置 Rust HDC 与手动指定的外部 HDC。
 //!
-//! 只通过子进程调用开源 hdc 工具，不链接任何专有库。
+//! 默认使用进程内传输，仅手动指定路径时启动子进程。
 //! 负责：hdc 路径探测、设备发现、UDID/型号/版本读取、无线连接、安装。
 
 use crate::error::{AppError, AppResult};
@@ -30,34 +30,28 @@ pub struct DeviceInfo {
 
 pub struct HdcClient {
     path: PathBuf,
+    embedded_root: Option<PathBuf>,
 }
 
 impl HdcClient {
-    /// 按优先级探测 hdc：用户指定路径 → PATH → 常见安装位置。
-    pub fn discover(user_path: Option<&str>) -> AppResult<Self> {
-        if let Some(p) = user_path {
-            let pb = PathBuf::from(p);
-            if pb.is_file() {
-                return Ok(Self { path: pb });
+    /// 默认使用随应用链接的 HDC，保留用户明确指定的外部工具。
+    pub fn discover(user_path: Option<&str>, root: PathBuf) -> AppResult<Self> {
+        if let Some(path) = user_path.filter(|p| !p.trim().is_empty()) {
+            let path = PathBuf::from(path);
+            if !path.is_file() {
+                return Err(AppError::Other(
+                    "指定的 hdc 路径不存在，请清除设置以使用内置连接。".into(),
+                ));
             }
-            return Err(AppError::Other(format!(
-                "指定的 hdc 路径不存在：{p}，请检查设置。"
-            )));
+            return Ok(Self {
+                path,
+                embedded_root: None,
+            });
         }
-
-        // 1) PATH 中查找
-        if let Some(p) = find_in_path("hdc") {
-            return Ok(Self { path: p });
-        }
-
-        // 2) 常见安装位置（DevEco Studio / OpenHarmony SDK）
-        for candidate in common_hdc_locations() {
-            if candidate.is_file() {
-                return Ok(Self { path: candidate });
-            }
-        }
-
-        Err(AppError::HdcNotFound)
+        Ok(Self {
+            path: PathBuf::from("内置 HDC"),
+            embedded_root: Some(root),
+        })
     }
 
     pub fn path(&self) -> &PathBuf {
@@ -66,6 +60,20 @@ impl HdcClient {
 
     /// 执行 hdc 命令并捕获输出；非零退出码转为 HdcFailed。
     async fn run(&self, args: &[&str], limit: Duration) -> AppResult<String> {
+        if let Some(root) = self.embedded_root.clone() {
+            let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let output = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+                std::fs::create_dir_all(&root)?;
+                let port = yopu_hdc_transport::start(&root, 38710)?;
+                yopu_hdc_transport::command(port, &argv, limit)
+            })
+            .await
+            .map_err(|_| AppError::Other("内置设备连接异常，请重试。".into()))??;
+            if let Some(err) = detect_hdc_error_text(&output) {
+                return Err(err);
+            }
+            return Ok(output.trim().to_owned());
+        }
         let output = timeout(limit, Command::new(&self.path).args(args).output())
             .await
             .map_err(|_| AppError::Timeout {
@@ -184,7 +192,7 @@ impl HdcClient {
     /// 安装已签名的 HAP：`hdc -t <target> install <path>`。
     pub async fn install(&self, target: &str, hap_path: &str) -> AppResult<String> {
         let out = self
-            .run(&["-t", target, "install", hap_path], INSTALL_TIMEOUT)
+            .run(&["-t", target, "install", "-r", hap_path], INSTALL_TIMEOUT)
             .await
             .map_err(|e| match e {
                 AppError::DeviceDisconnected => e,
@@ -320,46 +328,19 @@ fn classify_hdc_failure(args: &[&str], detail: &str) -> AppError {
     }
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
-/// DevEco Studio / OpenHarmony SDK 中 hdc 的常见位置。
-fn common_hdc_locations() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        // macOS: DevEco Studio 内置 SDK
-        v.push(home.join("Library/Huawei/Sdk/openharmony/toolchains/hdc"));
-        v.push(PathBuf::from(
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc",
-        ));
-        // Windows: 用户目录下 SDK
-        v.push(home.join("AppData/Local/Huawei/Sdk/openharmony/toolchains/hdc.exe"));
-        v.push(home.join("AppData/Local/OpenHarmony/Sdk/toolchains/hdc.exe"));
-        // Linux
-        v.push(home.join("Huawei/Sdk/openharmony/toolchains/hdc"));
-        v.push(home.join(".local/share/openharmony/toolchains/hdc"));
-    }
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "Local HDC smoke test opens a loopback listener and enumerates targets"]
+    async fn embedded_list_without_cli() {
+        let root = std::env::temp_dir().join(format!("yopu-hdc-check-{}", rand::random::<u64>()));
+        let hdc = HdcClient::discover(None, root.clone()).unwrap();
+        let result = hdc.run(&["list", "targets"], CMD_TIMEOUT).await;
+        let _ = std::fs::remove_dir_all(&root);
+        result.unwrap();
+    }
 
     #[test]
     fn parse_targets_empty() {

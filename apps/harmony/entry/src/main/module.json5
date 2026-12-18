@@ -30,7 +30,7 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:startIcon",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:start_window_icon",
+        "startWindowIcon": "$media:startup_logo",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [

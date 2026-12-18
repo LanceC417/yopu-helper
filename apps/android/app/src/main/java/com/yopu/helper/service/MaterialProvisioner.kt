@@ -23,14 +23,6 @@ private fun normalizeCsrPem(csr: String): String = csr.trim()
     .replace("BEGIN CERTIFICATE REQUEST", "BEGIN NEW CERTIFICATE REQUEST")
     .replace("END CERTIFICATE REQUEST", "END NEW CERTIFICATE REQUEST")
 
-private fun maybeNumber(input: String): Any {
-    val trimmed = input.trim()
-    if (trimmed.isNotEmpty() && trimmed.all { it.isDigit() }) {
-        trimmed.toLongOrNull()?.let { return it }
-    }
-    return trimmed
-}
-
 private fun normalizeUnix(raw: Long): Long = if (raw > 10_000_000_000L) raw / 1000L else raw
 
 /** AGC 网络网关（生产环境由 AuthService 实现，测试用本地 mock）。 */
@@ -296,9 +288,9 @@ class MaterialProvisioner(
         val request = JSONObject()
             .put("provisionName", "yopu-helper-debug-" + now())
             .put("provisionType", 1)
-            .put("certId", maybeNumber(certId))
+            .put("certId", certId.trim())
             .put("appId", snap.appId)
-            .put("deviceIdList", JSONArray().put(maybeNumber(deviceId)))
+            .put("deviceIdList", JSONArray().put(deviceId.trim()))
         val text = gateway.send("POST", "/publish/v3/provision", request.toString())
         val parsed = JSONObject(text)
         val info = parsed.optJSONObject("provisionInfo")

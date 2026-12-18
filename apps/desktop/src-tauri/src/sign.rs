@@ -62,6 +62,13 @@ pub struct SignTool {
 }
 
 impl SignTool {
+    pub fn embedded() -> Self {
+        Self {
+            tool_path: PathBuf::new(),
+            is_jar: false,
+        }
+    }
+
     /// 探测签名工具：用户指定路径 → DevEco Studio 内置 → SDK 常见位置。
     pub fn discover(user_path: Option<&str>) -> AppResult<Self> {
         let mut candidates: Vec<PathBuf> = Vec::new();
@@ -136,6 +143,9 @@ impl SignTool {
     /// 参数表已按 hap-sign-tool `-h` 帮助输出核对（generate-keypair / generate-csr
     /// / sign-app 必填项均已覆盖，generate-csr 必须带 -signAlg）。
     pub async fn preflight(&self) -> AppResult<()> {
+        if self.tool_path.as_os_str().is_empty() {
+            return Ok(());
+        }
         if !self.tool_path.is_file() {
             return Err(AppError::SignToolNotFound);
         }
@@ -175,6 +185,20 @@ impl SignTool {
         key_password: &str,
     ) -> AppResult<String> {
         paths.ensure_dir()?;
+        if self.tool_path.as_os_str().is_empty() {
+            paths.ensure_dir()?;
+            let key = if paths.keystore.is_file() {
+                unlock_key(&paths.keystore, key_password)?
+            } else {
+                let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+                save_key(&paths.keystore, key_password, &secret)?;
+                secret
+            };
+            let csr =
+                yopu_hdc_bridge::signing::build_csr_pem(&key).map_err(AppError::SignFailed)?;
+            std::fs::write(&paths.csr, &csr)?;
+            return Ok(csr);
+        }
         if !paths.keystore.is_file() {
             self.run(&keypair_args(
                 key_alias,
@@ -217,7 +241,7 @@ impl SignTool {
         ] {
             if !p.is_file() {
                 return Err(AppError::SignFailed(format!(
-                    "{label}不存在（{}），请先完成第 2 步申请。",
+                    "{label}不存在（{}），请重新确认签名材料后再试。",
                     p.display()
                 )));
             }
@@ -235,6 +259,28 @@ impl SignTool {
         // 离线导入、无论前端按钮状态如何，真正调用签名工具前都重新解析 Profile、
         // 检查证书有效期及密钥匹配；失败时既不调用工具，也不改动原文件。
         validate_materials_for_use(paths, key_alias, key_password, crate::agc::now_unix())?;
+        if self.tool_path.as_os_str().is_empty() {
+            let key = unlock_key(&paths.keystore, key_password)?;
+            let (input, output, cert, profile) = (
+                in_hap.to_owned(),
+                path_str(out_hap),
+                path_str(&paths.cert),
+                path_str(&paths.profile),
+            );
+            return tokio::task::spawn_blocking(move || {
+                yopu_hdc_bridge::signing::sign_with_key(
+                    &input,
+                    &output,
+                    key,
+                    &cert,
+                    &profile,
+                    yopu_hdc_bridge::signing::COMPATIBLE_VERSION,
+                )
+                .map_err(AppError::SignFailed)
+            })
+            .await
+            .map_err(|_| AppError::SignFailed("内置签名任务中断".into()))?;
+        }
         let result = self
             .run(&sign_app_args(
                 key_alias,
@@ -389,12 +435,80 @@ pub struct ImportedKeyCheck {
     pub self_signed: bool,
 }
 
+// Online versions retain the old file layout for atomic recovery. The prefix distinguishes
+// encrypted P-256 keys from legacy PKCS#12. The independent random key lives in the OS keyring.
+const KEY_HEADER: &[u8] = b"YOPU-EC-1";
+pub fn is_embedded_key(path: &Path) -> AppResult<bool> {
+    use std::io::Read;
+    let mut header = [0; KEY_HEADER.len()];
+    let mut file = std::fs::File::open(path)?;
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(header == KEY_HEADER),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn wrapping_key(password: &str) -> AppResult<ring::aead::LessSafeKey> {
+    let key = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, password.as_bytes())
+        .map_err(|_| AppError::SignFailed("无法读取在线密钥凭据".into()))?;
+    Ok(ring::aead::LessSafeKey::new(key))
+}
+
+fn save_key(path: &Path, password: &str, secret: &p256::SecretKey) -> AppResult<()> {
+    use ring::aead::{Aad, Nonce};
+    let nonce: [u8; 12] = rand::random();
+    let mut ciphertext = secret.to_bytes().to_vec();
+    wrapping_key(password)?
+        .seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(KEY_HEADER),
+            &mut ciphertext,
+        )
+        .map_err(|_| AppError::SignFailed("无法保护在线私钥".into()))?;
+    let sealed = [KEY_HEADER, &nonce, &ciphertext].concat();
+    std::fs::write(path, sealed)?;
+    Ok(())
+}
+
+fn unlock_key(path: &Path, password: &str) -> AppResult<p256::SecretKey> {
+    use ring::aead::{Aad, Nonce};
+    let invalid = || AppError::SignFailed("在线密钥无法解密，请检查系统钥匙串。".into());
+    let mut bytes = std::fs::read(path)?;
+    if !bytes.starts_with(KEY_HEADER) {
+        return Err(invalid());
+    }
+    let data = &mut bytes[KEY_HEADER.len()..];
+    if data.len() != 12 + 32 + 16 {
+        return Err(invalid());
+    }
+    let (nonce, ciphertext) = data.split_at_mut(12);
+    let clear = wrapping_key(password)?
+        .open_in_place(
+            Nonce::try_assume_unique_for_key(nonce).map_err(|_| invalid())?,
+            Aad::from(KEY_HEADER),
+            ciphertext,
+        )
+        .map_err(|_| invalid())?;
+    let key = p256::SecretKey::from_slice(clear).map_err(|_| invalid());
+    clear.fill(0);
+    key
+}
+
 pub fn verify_imported_keystore(
     keystore: &Path,
     alias: &str,
     password: &str,
     cert: &Path,
 ) -> AppResult<ImportedKeyCheck> {
+    if is_embedded_key(keystore)? {
+        use p256::pkcs8::EncodePublicKey;
+        let public = unlock_key(keystore, password)?
+            .public_key()
+            .to_public_key_der()
+            .map_err(|_| AppError::SignFailed("无法验证密钥公钥".into()))?;
+        return verify_certificate(cert, public.as_bytes());
+    }
     let list_out = keytool_command()
         .args([
             "-list",
@@ -445,6 +559,10 @@ pub fn verify_imported_keystore(
             "密钥库条目证书解析失败，请确认密钥库由 hap-sign-tool / DevEco 生成。".into(),
         )
     })?;
+    verify_certificate(cert, entry_spki)
+}
+
+fn verify_certificate(cert: &Path, entry_spki: &[u8]) -> AppResult<ImportedKeyCheck> {
     let user_der = read_cert_der(cert)?;
     let user_spki = cert_spki(&user_der).ok_or_else(|| {
         AppError::Other("证书文件无法解析，请选择 DevEco 导出的 .cer 文件。".into())
@@ -1105,6 +1223,25 @@ pub(crate) fn cms_wrap(json: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_key_rejects_corruption_and_wrong_keyring_entry() {
+        let path = std::env::temp_dir().join(format!("yopu-{}.key", rand::random::<u64>()));
+        let password = crate::state::new_random_password();
+        let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+        save_key(&path, &password, &secret).unwrap();
+        assert!(is_embedded_key(&path).unwrap());
+        assert_eq!(
+            unlock_key(&path, &password).unwrap().public_key(),
+            secret.public_key()
+        );
+        assert!(unlock_key(&path, &crate::state::new_random_password()).is_err());
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        assert!(unlock_key(&path, &password).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn signed_output_path_appends_suffix() {

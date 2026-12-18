@@ -31,9 +31,9 @@ function rewind(f, snap) {
   Object.assign(f.meta, snap.meta)
 }
 const index = read('apps/harmony/entry/src/main/ets/pages/Index.ets')
-const methods = ['initAccount', 'refreshSigningState', 'refreshProfileMeta', 'markStorageUnavailable',
+const methods = ['initAccount', 'bundledClientId', 'refreshSigningState', 'refreshProfileMeta', 'markStorageUnavailable',
   'signingUsable', 'expiryGuideText', 'storageBlockedMessage', 'rejectIfStorageUnavailable',
-  'retryStorage', 'signAndInstall']
+  'retryStorage', 'profileDate', 'signAndInstall']
 const extracted = methods.map(n => {
   const start = index.search(new RegExp('^  private (?:async )?' + n + '\\(', 'm'))
   if (start < 0) throw Error('Index 缺少方法：' + n)
@@ -106,6 +106,15 @@ async function queueTest() {
   check(signDone === 0 && !recovered, 'initializeRecovery 与签装共享同一串行队列', { signDone, recovered })
   release(); await Promise.all([signing, recovery])
   check(signDone === 1 && recovered, '前序签装完成后恢复初始化继续且不互相破坏', { signDone, recovered })
+}
+async function loginAvailability() {
+  const p = await openPage(makeFixture())
+  p.auth.getClientId = () => ''
+  p.refreshSigningState()
+  check(p.storageReady && !p.huaweiLoginAvailable, '缺少登录配置时能继续使用本地签名')
+  p.bundledClientId = () => 'public-test-id'
+  p.refreshSigningState()
+  check(p.storageReady && p.huaweiLoginAvailable, '已配置公开客户端时允许登录')
 }
 async function normalColdStart() {
   const f = makeFixture({ mode: 'imported' })
@@ -261,7 +270,7 @@ async function clickConfirmation() {
     '用户确认新来源后第二次点击才按在线材料签装，导入材料仍保留', { signs: obs.signs, installs: obs.installs, key: obs.key, error: p.error })
 }
 (async () => {
-  await queueTest(); await normalColdStart(); await pageWaitsForRecovery(); await firstImportInterrupted()
+  await queueTest(); await loginAvailability(); await normalColdStart(); await pageWaitsForRecovery(); await firstImportInterrupted()
   await recoveryRejectsBadJournalAndRetries(); await rollbackFailureKeepsJournalAndBackup()
   await clearInterrupted(); await expiredMaterialAtUse(); await clickConfirmation()
   console.log(JSON.stringify({ total, failed }))

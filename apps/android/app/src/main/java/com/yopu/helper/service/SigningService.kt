@@ -14,6 +14,7 @@ typealias EventLog = (event: String, detail: String) -> Unit
 
 data class SignResult(
     val signedPath: String,
+    val deviceId: String,
     val bundleName: String,
     val expiresAt: Long,
 )
@@ -36,6 +37,7 @@ internal interface SigningAuth {
     fun getServiceAccountKeyId(): String
     fun authTokenFingerprint(): String
     fun getAppId(): String
+    suspend fun resolveSigningApp(bundle: String) {}
     fun isLoggedIn(): Boolean
     fun isServiceAccountConfigured(): Boolean
     suspend fun ensureToken()
@@ -51,7 +53,8 @@ private class AuthServiceSigningAdapter(private val auth: AuthService) : Signing
     override fun getClientId(): String = auth.getClientId()
     override fun getServiceAccountKeyId(): String = auth.getServiceAccountKeyId()
     override fun authTokenFingerprint(): String = auth.authTokenFingerprint()
-    override fun getAppId(): String = auth.getAppId()
+    override fun getAppId(): String = auth.signingAppId()
+    override suspend fun resolveSigningApp(bundle: String) = auth.resolveSigningApp(bundle)
     override fun isLoggedIn(): Boolean = auth.isLoggedIn()
     override fun isServiceAccountConfigured(): Boolean = auth.isServiceAccountConfigured()
     override suspend fun ensureToken() {
@@ -492,6 +495,8 @@ class SigningService internal constructor(
         deviceModel: String,
         hapPath: String,
         hapName: String,
+        expectedDevice: String? = null,
+        expectedBundle: String? = null,
         log: EventLog,
     ): SignResult {
         if (!signingActive.compareAndSet(false, true)) {
@@ -523,22 +528,24 @@ class SigningService internal constructor(
                         null
                     }
 
-                    signedBase().mkdirs()
-                    var udid = ""
-                    if (!imported) {
-                        ensureOnlineReady()
-                        log("reading_udid", "")
-                        udid = transport.udid(target)
-                        val masked = if (udid.length > 8) "${udid.take(4)}…${udid.takeLast(4)}" else udid
-                        log("udid", masked)
-                    }
-
                     log("parsing_bundle", hapName)
                     val bundleName = transport.hapBundleName(hapPath)
-                    if (bundleName.isEmpty()) {
-                        throw IllegalStateException("未能解析 HAP 的 bundleName。")
-                    }
+                    if (bundleName.isEmpty()) throw IllegalStateException("未能解析 HAP 的 bundleName。")
                     log("bundle", bundleName)
+                    signedBase().mkdirs()
+                    var udid = ""
+                    var deviceId = ""
+                    check(expectedBundle == null || (!imported && expectedBundle == bundleName)) { "应用或签名方式已变化，请重新选择安装包。" }
+                    if (!imported) {
+                        log("reading_udid", "")
+                        udid = transport.udid(target)
+                        require(udid.isNotBlank()) { "无法读取设备信息，请重新连接。" }
+                        deviceId = java.security.MessageDigest.getInstance("SHA-256").digest(udid.toByteArray())
+                            .joinToString("") { "%02x".format(it) }
+                        check(expectedDevice == null || expectedDevice == deviceId) { "请连接上次安装这个应用的设备。" }
+                        auth.resolveSigningApp(bundleName)
+                        ensureOnlineReady()
+                    }
 
                     val materials: VersionRef = if (imported) {
                         importedSelected
@@ -573,6 +580,7 @@ class SigningService internal constructor(
                         if (output.isNotEmpty()) log("output", output)
                         SignResult(
                             signedPath = signedPath,
+                            deviceId = deviceId,
                             bundleName = bundleName,
                             expiresAt = materials.meta.expiresAt,
                         )

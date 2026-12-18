@@ -24,6 +24,44 @@ import javax.crypto.spec.GCMParameterSpec
 const val DEFAULT_REDIRECT_URI = "http://127.0.0.1:17840/callback"
 const val AUTH_MODE_OAUTH = "oauth"
 const val AUTH_MODE_SERVICE_ACCOUNT = "service_account"
+private const val TEAM_PATH = "/ups/user-permission-service/v1/user-team-list"
+
+internal fun agcStatus(value: JSONObject): JSONObject? {
+    if (!value.has("ret")) return null
+    val raw = value.opt("ret")
+    val status = when (raw) {
+        is JSONObject -> raw
+        is String -> runCatching { JSONObject(raw) }.getOrNull()
+        else -> null
+    }
+    val code = status?.opt("code")
+    check(status != null && (code is Number || (code is String && code.isNotBlank()))) {
+        "华为授权服务返回的状态无效，请稍后再试。"
+    }
+    return status
+}
+
+internal fun resolveTeam(data: JSONObject): String {
+    val rows = data.optJSONArray("teams")
+    val id = rows?.takeIf { it.length() == 1 }?.optJSONObject(0)?.opt("id") as? String
+    return id?.takeIf { it.matches(Regex("[0-9]{1,64}")) }
+        ?: error("无法确定唯一的华为开发者团队，请检查账号授权或使用指定团队的服务账号。")
+}
+
+internal fun resolveApp(data: JSONObject, bundle: String): String {
+    val row = data.optJSONArray("appids")?.takeIf { it.length() == 1 }?.optJSONObject(0)
+    val id = row?.opt("value") as? String
+    return id?.takeIf { it.matches(Regex("[0-9]{1,20}")) }
+        ?: error("当前账号无法唯一匹配应用 $bundle。请确认此应用已在华为登记，并使用有管理权限的账号。")
+}
+
+internal fun verifyBrief(data: JSONObject, team: String, id: String, bundle: String) {
+    val row = data.optJSONArray("appInfos")?.takeIf { it.length() == 1 }?.optJSONObject(0)
+    check(row != null && row.opt("appID") == id && row.opt("teamId") == team && row.opt("packageName") == bundle) {
+        "华为返回的应用与所选安装包不匹配，请检查账号与应用登记信息。"
+    }
+}
+
 private const val OAUTH_AUTHORIZE_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/authorize"
 private const val OAUTH_TOKEN_URL = "https://oauth-login.cloud.huawei.com/oauth2/v3/token"
 private const val AGC_BASE_URL = "https://connect-api.cloud.huawei.com/api"
@@ -148,7 +186,7 @@ class AuthService(
     private val metaCache = mutableMapOf<String, String>()
 
     fun init() {
-        clientId = prefs.getString(KEY_CLIENT_ID, "")?.trim().orEmpty()
+        clientId = prefs.getString(KEY_CLIENT_ID, com.yopu.helper.BuildConfig.OAUTH_CLIENT_ID)?.trim().orEmpty()
         val saved = prefs.getString(KEY_REDIRECT_URI, DEFAULT_REDIRECT_URI)?.trim().orEmpty()
         redirectUri = saved.ifEmpty { DEFAULT_REDIRECT_URI }
         clientSecret = openSealed(KEY_CLIENT_SECRET_CIPHER).orEmpty()
@@ -172,6 +210,41 @@ class AuthService(
     fun getAuthMode(): String = authMode
 
     fun getAppId(): String = appId
+
+    private var teamOwner = ""
+    private var teamId = ""
+    private var resolvedApp = ""
+
+    private fun owner(): String {
+        val session = authTokenFingerprint()
+        check(authMode == AUTH_MODE_OAUTH && clientId.isNotEmpty() && session.isNotEmpty()) { "请重新登录华为账号。" }
+        return "$clientId:$session"
+    }
+
+    fun signingAppId(): String =
+        if (authMode == AUTH_MODE_OAUTH && teamOwner.isNotEmpty() && teamOwner == "$clientId:${authTokenFingerprint()}") resolvedApp else appId
+
+    suspend fun resolveSigningApp(bundle: String) {
+        if (authMode == AUTH_MODE_SERVICE_ACCOUNT) return
+        require(bundle.matches(Regex("[A-Za-z0-9_.]{1,128}"))) { "安装包中的应用包名无效。" }
+        ensureToken()
+        val current = owner()
+        val team = resolveTeam(JSONObject(agcSend("GET", TEAM_PATH)))
+        check(owner() == current) { "查询期间账号已变化，请重新确认安装。" }
+        teamOwner = current
+        teamId = team
+        resolvedApp = ""
+        val path = "/publish/v2/appid-list?packageName=${encodeForm(bundle)}&packageTypes=7"
+        val apps = JSONObject(agcSend("GET", path))
+        val id = resolveApp(apps, bundle)
+        check(owner() == current && teamOwner == current) { "查询期间账号已变化，请重新确认安装。" }
+        if (apps.getJSONArray("appids").getJSONObject(0).opt("key") != bundle) {
+            val brief = JSONObject(agcSend("GET", "/cds/app-distirbution/v1/all/app-brief-info/list?appId=$id"))
+            verifyBrief(brief, team, id, bundle)
+        }
+        check(owner() == current && teamOwner == current) { "查询期间账号已变化，请重新确认安装。" }
+        resolvedApp = id
+    }
 
     fun getServiceAccountKeyId(): String = saKeyId
 
@@ -330,7 +403,7 @@ class AuthService(
 
     private fun authorizeUrl(state: String): String {
         var url = "$OAUTH_AUTHORIZE_URL?response_type=code&client_id=${encodeForm(clientId)}" +
-            "&redirect_uri=${encodeForm(redirectUri)}&scope=openid+profile&access_type=offline"
+            "&redirect_uri=${encodeForm(redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline"
         if (state.isNotEmpty()) url += "&state=${encodeForm(state)}"
         return url
     }
@@ -576,13 +649,19 @@ class AuthService(
             )
             // 旧版 token 记录没有本地会话标识：首次读取时升级保存；写失败时仅本次内存使用，
             // 后续重启会保守换新标识，不会跨登录错误复用旧材料。
-            if (savedSession.isEmpty()) runCatching { storeToken(data) }
+            if (savedSession.isEmpty()) {
+                try {
+                    storeToken(data)
+                } catch (_: Exception) {
+                    // 保留当前会话，下次启动重新尝试迁移。
+                }
+            }
             data
         }.getOrNull()
     }
 
     private fun checkAgcEnvelope(value: JSONObject) {
-        val ret = value.optJSONObject("ret")
+        val ret = agcStatus(value)
         if (ret != null) {
             val code = ret.opt("code")?.toString()?.trim().orEmpty()
             if (code.isNotEmpty() && code != "0") {
@@ -601,7 +680,7 @@ class AuthService(
     }
 
     private fun extractErrorDetail(value: JSONObject): String? {
-        val ret = value.optJSONObject("ret")
+        val ret = agcStatus(value)
         if (ret != null) {
             val msg = ret.optString("msg", ret.optString("message", ""))
             if (msg.isNotEmpty()) {
@@ -626,8 +705,7 @@ class AuthService(
         }
         val current = ensureToken()
         return mapOf(
-            "Authorization" to "Bearer ${current.accessToken}",
-            "client_id" to clientId,
+            "oauth2Token" to current.accessToken,
             "Accept" to "application/json",
         )
     }
@@ -635,6 +713,10 @@ class AuthService(
     /** 调用官方 AGC Connect API（统一支持 Service Account 与 OAuth），返回原始 JSON 文本。 */
     suspend fun agcSend(method: String, path: String, body: String? = null): String {
         val headers = authHeaders().toMutableMap()
+        if (headers.containsKey("oauth2Token") && (path.startsWith("/publish/") || path.startsWith("/cds/"))) {
+            check(teamOwner == owner() && teamId.isNotBlank()) { "华为账号授权已变化，请重新确认安装。" }
+            headers[if (path.startsWith("/cds/")) "userID" else "teamId"] = teamId
+        }
         if (body != null) headers["Content-Type"] = "application/json"
         val result = withContext(Dispatchers.IO) {
             try {

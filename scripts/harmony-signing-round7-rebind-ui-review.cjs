@@ -57,8 +57,8 @@ assert.equal(typeof getStrings, 'function', 'AppStrings getStrings must transpil
 const methodNames = [
   'strings', 'errorText', 'storageBlockedMessage', 'rejectIfStorageUnavailable', 'markStorageUnavailable',
   'getLegacyConflictView', 'confirmLegacyRebind',
-  'retryStorage', 'refreshProfileMeta', 'refreshSigningState', 'signingUsable', 'accountSignedIn',
-  'initAccount', 'signAndInstall'
+  'retryStorage', 'refreshProfileMeta', 'bundledClientId', 'refreshSigningState', 'signingUsable', 'accountSignedIn',
+  'initAccount', 'profileDate', 'signAndInstall'
 ];
 const pageSource = ['class Page {', ...methodNames.map((n) => '  ' + extractMethod(indexSource, n)), '}', 'module.exports = { Page };'].join('\n');
 const pageTranspiled = ts.transpileModule(pageSource, {
@@ -96,7 +96,7 @@ global.SigningService = class FakeSigningService {
     this.signCalls++;
     if (this.failSign) throw this.failSign;
     if (typeof onEvent === 'function') onEvent('sign_start', hapName);
-    return { expiresAt: 1893456000000 };
+    return { expiresAt: 1893456000 };
   }
 };
 global.resolveInstallTarget = function (address, endpoint) {
@@ -314,7 +314,7 @@ async function test(name, fn) {
     assert.equal(page.signingUsable(), true); assert.equal(page.accountSignedIn(), true);
     assert.equal(signing.signCalls, 0);
     await page.signAndInstall(false);
-    assert.equal(signing.signCalls, 1); assert.equal(page.installed, true); assert.equal(page.error, ''); assert.equal(page.message, getStrings('zh').signInstallDone); assert.equal(page.busy, false);
+    assert.equal(signing.signCalls, 1); assert.equal(page.installed, true); assert.equal(page.error, ''); assert.equal(page.message, '安装成功 · 签名有效至 ' + new Date(1893456000000).toLocaleDateString()); assert.equal(page.busy, false);
   });
 
   await test('确认写入失败：错误展示在内容区，pending/实际主体/用户输入保留，不加锁可改值重试成功', async () => {

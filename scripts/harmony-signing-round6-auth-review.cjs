@@ -234,7 +234,7 @@ async function probeOAuth(h, label, expectedAccess, expectedClient) {
   const req = reqs.length === 1 && reqs[0].opt && reqs[0].opt.header ? reqs[0].opt.header : {}
   const ok = h.auth.isStorageReady() && h.auth.isLoggedIn() && refreshed && sendOK &&
     h.auth.getAuthMode() === 'oauth' && h.auth.getClientId() === expectedClient && reqs.length === 1 &&
-    req.Authorization === 'Bearer ' + expectedAccess && req.client_id === expectedClient && reqs[0].url.includes('/mock-oauth') &&
+    req.oauth2Token === expectedAccess && !req.Authorization && !req.client_id && reqs[0].url.includes('/mock-oauth') &&
     h.ctl.jwtCalls.length === 0 && !h.world.assets.has(BACKUP)
   check(ok, label, { ready: h.auth.isStorageReady(), logged: h.auth.isLoggedIn(), client: h.auth.getClientId(), jwt: h.ctl.jwtCalls.length, requests: reqs.length, error })
 }

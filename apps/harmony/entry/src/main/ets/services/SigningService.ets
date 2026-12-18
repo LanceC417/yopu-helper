@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { HdcTransport } from '../hdc/HdcTransport';
-import { AgcError, AUTH_MODE_SERVICE_ACCOUNT, AuthService } from './AuthService';
+import { AgcError, AUTH_MODE_SERVICE_ACCOUNT, AuthService, sha256Hex } from './AuthService';
 
 const META_CERT_ID: string = 'signing_cert_id';
 const META_PROFILE_BUNDLE: string = 'signing_profile_bundle';
@@ -101,6 +101,7 @@ export function isCertificateInvalidError(err: Object): boolean {
 export type EventLog = (event: string, detail: string) => void;
 
 export interface SignResult {
+  deviceId: string;
   signedPath: string;
   bundleName: string;
   expiresAt: number;
@@ -152,9 +153,9 @@ interface CertResponse {
 interface ProvisionRequest {
   provisionName: string;
   provisionType: number;
-  certId: number | string;
+  certId: string;
   appId: string;
-  deviceIdList: Array<number | string>;
+  deviceIdList: string[];
 }
 
 interface ProvisionInfo {
@@ -396,17 +397,6 @@ function emptyVersionMeta(): VersionMeta {
 
 function truncate(text: string, max: number): string {
   return text.length <= max ? text : text.substring(0, max);
-}
-
-function maybeNumber(input: string): number | string {
-  const trimmed: string = input.trim();
-  if (trimmed !== '' && /^[0-9]+$/.test(trimmed)) {
-    const value: number = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(value) && value <= 9007199254740991) {
-      return value;
-    }
-  }
-  return trimmed;
 }
 
 function normalizeCsrPem(csr: string): string {
@@ -1049,7 +1039,7 @@ export class SigningService {
       return '';
     }
     const principal: string = this.auth.principalId().trim();
-    const appId: string = this.auth.getAppId().trim();
+    const appId: string = this.auth.getSigningAppId().trim();
     const meta: VersionMeta = this.readVersionMeta(dir);
     if (principal === '' || appId === '' || meta.principal !== principal || meta.appId !== appId) {
       return '';
@@ -1073,7 +1063,7 @@ export class SigningService {
     }
     // 无归属当前账号的在线版本时，只认可同样归属当前账号的共享展示元数据。
     const principal: string = this.auth.principalId().trim();
-    const appId: string = this.auth.getAppId().trim();
+    const appId: string = this.auth.getSigningAppId().trim();
     if (principal !== '' && appId !== '' &&
       this.getMeta(META_CACHE_PRINCIPAL, '') === principal && this.getMeta(META_CACHE_APPID, '') === appId) {
       return parseUnix(this.getMeta(META_ONLINE_EXPIRES_AT, '0'));
@@ -1431,7 +1421,7 @@ export class SigningService {
 
   private async ensureOnlineReady(): Promise<void> {
     // P1-1：任何认证模式都必须在联网或生成密钥前校验独立 appId。
-    if (this.auth.getAppId().trim() === '') {
+    if (this.auth.getSigningAppId().trim() === '') {
       throw new Error('缺少 AGC 应用 ID（appId），请在设置中填写后再申请签名材料。');
     }
     if (this.auth.getAuthMode() === AUTH_MODE_SERVICE_ACCOUNT) {
@@ -1581,9 +1571,9 @@ export class SigningService {
     const request: ProvisionRequest = {
       provisionName: 'yopu-helper-debug-' + nowUnix(),
       provisionType: 1,
-      certId: maybeNumber(certId),
+      certId: certId.trim(),
       appId: appId,
-      deviceIdList: [maybeNumber(deviceId)]
+      deviceIdList: [deviceId.trim()]
     };
     const text: string = await this.auth.agcSend(
       http.RequestMethod.POST, '/publish/v3/provision', JSON.stringify(request));
@@ -1648,7 +1638,7 @@ export class SigningService {
     await this.ensureOnlineReady();
     await this.prepareStorage();
     const principal: string = this.auth.principalId().trim();
-    const appId: string = this.auth.getAppId().trim();
+    const appId: string = this.auth.getSigningAppId().trim();
     const bundle: string = bundleName.trim();
     const targetUdid: string = udid.trim();
     const authMode: string = this.auth.getAuthMode();
@@ -1726,7 +1716,7 @@ export class SigningService {
       }
       // 提交前复核身份/应用快照：请求期间切换账号、认证方式或 appId 则丢弃本次结果。
       const currentPrincipal: string = this.auth.principalId().trim();
-      const currentAppId: string = this.auth.getAppId().trim();
+      const currentAppId: string = this.auth.getSigningAppId().trim();
       if (currentPrincipal !== principal || currentAppId !== appId ||
         this.auth.getAuthMode() !== authMode) {
         throw new Error('签名账号或应用配置已变更，本次申请结果已丢弃，原有材料保持不变。');
@@ -1801,14 +1791,18 @@ export class SigningService {
   }
 
   async signAndInstall(target: string, deviceModel: string, hapPath: string, hapName: string,
-    log: EventLog, expectedSource: string = ''): Promise<SignResult> {
+    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = ''): Promise<SignResult> {
     return await this.runExclusive(async (): Promise<SignResult> => {
-      return await this.signAndInstallLocked(target, deviceModel, hapPath, hapName, log, expectedSource);
+      try {
+        return await this.signAndInstallLocked(target, deviceModel, hapPath, hapName, log, expectedSource, expectedDevice, expectedBundle);
+      } finally {
+        this.forceRefresh = false;
+      }
     });
   }
 
   private async signAndInstallLocked(target: string, deviceModel: string, hapPath: string, hapName: string,
-    log: EventLog, expectedSource: string = ''): Promise<SignResult> {
+    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = ''): Promise<SignResult> {
     // 公开入口第一步完成恢复/持久化校验，再读取来源；崩溃前未提交的导入不得误导首次在线签装。
     await this.prepareStorage();
     const imported: boolean = this.resolveSource() === SOURCE_IMPORTED;
@@ -1819,12 +1813,23 @@ export class SigningService {
     }
     let materialPaths: SigningPaths;
     let udidValue: string = '';
+    let deviceId: string = '';
+    if (imported && expectedDevice !== '') {
+      throw new Error('请先切回在线签名。');
+    }
     if (imported) {
       materialPaths = this.importedPaths();
       await this.verifyMaterialAtUse(SOURCE_IMPORTED, materialPaths, this.profileExpiresAt());
     } else {
       log('reading_udid', '');
       udidValue = await this.transport.udid(target);
+      if (udidValue.trim() === '') {
+        throw new Error('无法读取设备信息，请重新连接。');
+      }
+      deviceId = sha256Hex(udidValue);
+      if (expectedDevice !== '' && deviceId !== expectedDevice) {
+        throw new Error('请连接上次安装这个应用的设备。');
+      }
       const masked: string = udidValue.length > 8 ?
         udidValue.substring(0, 4) + '…' + udidValue.substring(udidValue.length - 4) : udidValue;
       log('udid', masked);
@@ -1834,6 +1839,10 @@ export class SigningService {
         throw new Error('未能解析 HAP 的 bundleName。');
       }
       log('bundle', bundleNameOnline);
+      if (expectedBundle !== '' && expectedBundle !== bundleNameOnline) {
+        throw new Error('应用与原记录不匹配，请重新选择安装包。');
+      }
+      await this.auth.resolveSigningApp(bundleNameOnline);
       materialPaths = await this.ensureMaterialsLocked(deviceModel, bundleNameOnline, udidValue, log);
       await this.verifyMaterialAtUse(SOURCE_ONLINE, materialPaths, this.profileExpiresAt());
     }
@@ -1867,6 +1876,6 @@ export class SigningService {
     if (output !== '') {
       log('output', output);
     }
-    return { signedPath: signedPath, bundleName: bundleName, expiresAt: this.profileExpiresAt() };
+    return { signedPath: signedPath, deviceId: deviceId, bundleName: bundleName, expiresAt: this.profileExpiresAt() };
   }
 }

@@ -84,7 +84,7 @@ interface AgcRet {
 }
 
 interface AgcEnvelope {
-  ret?: AgcRet;
+  ret?: AgcRet | string;
   code?: string | number;
   message?: string;
   msg?: string;
@@ -99,10 +99,20 @@ interface ServiceAccountJson {
 
 interface HttpHeader {
   Authorization?: string;
-  client_id?: string;
+  oauth2Token?: string;
+  teamId?: string;
+  userID?: string;
   'Content-Type'?: string;
   Accept?: string;
 }
+
+interface TeamEntry { id: string; }
+interface TeamResponse { teams?: TeamEntry[]; }
+interface AppPair { key: string; value: string; }
+interface BriefEntry { appID: string; teamId: string; packageName: string; }
+interface BriefResponse { appInfos?: BriefEntry[]; }
+interface AppResponse { appids?: AppPair[]; }
+const TEAM_PATH: string = '/ups/user-permission-service/v1/user-team-list';
 
 interface HttpResult {
   status: number;
@@ -241,7 +251,7 @@ function utf8Bytes(text: string): Uint8Array {
   return new Uint8Array(out);
 }
 
-function sha256Hex(text: string): string {
+export function sha256Hex(text: string): string {
   const bytes: Uint8Array = utf8Bytes(text);
   const k: number[] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -745,6 +755,7 @@ async function requestText(url: string, method: http.RequestMethod, header: Http
       method: method,
       header: header,
       expectDataType: http.HttpDataType.STRING,
+      maxRedirects: 0,
       connectTimeout: 30000,
       readTimeout: 30000,
       usingCache: false
@@ -1325,6 +1336,64 @@ export class AuthService {
 
   getAuthMode(): string {
     return this.authMode;
+  }
+
+  // Keep the OAuth target separate from the user's saved Service Account binding.
+  private teamOwner: string = '';
+  private teamId: string = '';
+  private resolvedApp: string = '';
+
+  getSigningAppId(): string {
+    if (this.authMode === AUTH_MODE_OAUTH && this.teamOwner !== '' && this.teamOwner === this.principalId()) {
+      return this.resolvedApp;
+    }
+    return this.getAppId();
+  }
+
+  async resolveSigningApp(bundle: string): Promise<void> {
+    if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
+      return;
+    }
+    if (!/^[A-Za-z0-9_.]{1,128}$/.test(bundle)) {
+      throw new Error('安装包中的应用包名无效。');
+    }
+    await this.ensureToken();
+    const owner: string = this.principalId();
+    if (owner === '' || this.authMode !== AUTH_MODE_OAUTH) {
+      throw new Error('请重新登录华为账号。');
+    }
+    const teams: TeamResponse = JSON.parse(await this.agcSend(http.RequestMethod.GET, TEAM_PATH)) as TeamResponse;
+    if (!Array.isArray(teams.teams) || teams.teams.length !== 1 || !teams.teams[0] ||
+      typeof teams.teams[0].id !== 'string' || !/^[0-9]{1,64}$/.test(teams.teams[0].id)) {
+      throw new Error('无法确定唯一的华为开发者团队，请检查账号授权或使用指定团队的服务账号。');
+    }
+    if (this.principalId() !== owner) {
+      throw this.concurrencyError();
+    }
+    this.teamId = teams.teams[0].id;
+    this.teamOwner = owner;
+    this.resolvedApp = '';
+    const path: string = '/publish/v2/appid-list?packageName=' + encodeURIComponent(bundle) + '&packageTypes=7';
+    const apps: AppResponse = JSON.parse(await this.agcSend(http.RequestMethod.GET, path)) as AppResponse;
+    if (this.principalId() !== owner || this.teamOwner !== owner) {
+      throw this.concurrencyError();
+    }
+    if (!Array.isArray(apps.appids) || apps.appids.length !== 1 || !apps.appids[0] ||
+      typeof apps.appids[0].value !== 'string' ||
+      !/^[0-9]{1,20}$/.test(apps.appids[0].value)) {
+      throw new Error('当前账号无法唯一匹配应用 ' + bundle + '。请确认此应用已在华为登记，并使用有管理权限的账号。');
+    }
+    const app: string = apps.appids[0].value;
+    if (apps.appids[0].key !== bundle) {
+      const query: string = '/cds/app-distirbution/v1/all/app-brief-info/list?appId=' + app;
+      const brief: BriefResponse = JSON.parse(await this.agcSend(http.RequestMethod.GET, query)) as BriefResponse;
+      if (this.principalId() !== owner || this.teamOwner !== owner || !Array.isArray(brief.appInfos) ||
+        brief.appInfos.length !== 1 || !brief.appInfos[0] || brief.appInfos[0].teamId !== this.teamId ||
+        brief.appInfos[0].packageName !== bundle || brief.appInfos[0].appID !== app) {
+        throw new Error('华为返回的应用与所选安装包不匹配，请检查账号与应用登记信息。');
+      }
+    }
+    this.resolvedApp = app;
   }
 
   getAppId(): string {
@@ -2521,7 +2590,7 @@ export class AuthService {
 
   private authorizeUrl(state: string): string {
     let url: string = `${OAUTH_AUTHORIZE_URL}?response_type=code&client_id=${encodeForm(this.clientId)}` +
-      `&redirect_uri=${encodeForm(this.redirectUri)}&scope=openid+profile&access_type=offline`;
+      `&redirect_uri=${encodeForm(this.redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline`;
     if (state !== '') {
       url += `&state=${encodeForm(state)}`;
     }
@@ -3000,8 +3069,7 @@ export class AuthService {
         throw this.concurrencyError();
       }
       return {
-        Authorization: `Bearer ${token.accessToken}`,
-        client_id: this.clientId,
+        oauth2Token: token.accessToken,
         Accept: 'application/json'
       };
     }
@@ -3010,7 +3078,11 @@ export class AuthService {
 
   private checkAgcEnvelope(envelope: AgcEnvelope): void {
     if (envelope.ret !== undefined) {
-      const ret: AgcRet = envelope.ret;
+      const ret: AgcRet = typeof envelope.ret === 'string' ? JSON.parse(envelope.ret) as AgcRet : envelope.ret;
+      if (!ret || (typeof ret.code !== 'number' && (typeof ret.code !== 'string' || ret.code.trim() === ''))) {
+        throw new Error('华为授权服务返回的状态无效，请稍后再试。');
+      }
+      envelope.ret = ret;
       const code: string = ret.code === undefined ? '' : String(ret.code).trim();
       if (code !== '' && code !== '0') {
         const msg: string = ret.msg !== undefined ? ret.msg :
@@ -3030,7 +3102,7 @@ export class AuthService {
   }
 
   private extractErrorDetail(envelope: AgcEnvelope): string {
-    if (envelope.ret !== undefined) {
+    if (envelope.ret !== undefined && typeof envelope.ret !== 'string') {
       const ret: AgcRet = envelope.ret;
       const msg: string = ret.msg !== undefined ? ret.msg :
         (ret.message !== undefined ? ret.message : '');
@@ -3048,15 +3120,22 @@ export class AuthService {
   /** 调用官方 AGC Connect API（统一支持 Service Account 与 OAuth），返回原始 JSON 文本。 */
   async agcSend(method: http.RequestMethod, path: string, body?: string): Promise<string> {
     const baseHeader: HttpHeader = await this.authHeader();
+    if (baseHeader.oauth2Token !== undefined && (path.startsWith('/publish/') || path.startsWith('/cds/'))) {
+      if (this.teamOwner === '' || this.principalId() !== this.teamOwner || this.teamId === '') {
+        throw new Error('华为账号授权已变化，请重新确认安装。');
+      }
+      if (path.startsWith('/cds/')) {
+        baseHeader.userID = this.teamId;
+      } else {
+        baseHeader.teamId = this.teamId;
+      }
+    }
     let result: HttpResult;
     try {
       if (body !== undefined) {
-        const jsonHeader: HttpHeader = {
-          Authorization: baseHeader.Authorization,
-          client_id: baseHeader.client_id,
-          Accept: baseHeader.Accept,
-          'Content-Type': 'application/json'
-        };
+        const jsonHeader: HttpHeader = baseHeader.oauth2Token !== undefined ?
+          { oauth2Token: baseHeader.oauth2Token, teamId: baseHeader.teamId, Accept: 'application/json', 'Content-Type': 'application/json' } :
+          { Authorization: baseHeader.Authorization, Accept: 'application/json', 'Content-Type': 'application/json' };
         result = await requestText(`${AGC_BASE_URL}${path}`, method, jsonHeader, body);
       } else {
         result = await requestText(`${AGC_BASE_URL}${path}`, method, baseHeader);

@@ -109,12 +109,13 @@ pub enum ConnectAuth {
     },
     OAuth {
         access_token: String,
-        client_id: String,
+        team_id: Option<String>,
     },
 }
 
 pub fn build_http_client() -> AppResult<reqwest::Client> {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(HTTP_TIMEOUT)
         .user_agent("yopu-helper/0.1.0")
         .build()
@@ -143,7 +144,7 @@ impl AgcClient {
     pub fn authorize_url_with_state(&self, state: Option<&str>) -> String {
         let mut url = format!(
             "{OAUTH_AUTHORIZE_URL}?response_type=code&client_id={}\
-             &redirect_uri={}&scope=openid+profile&access_type=offline",
+             &redirect_uri={}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline",
             url_encode(&self.oauth.client_id),
             url_encode(&self.oauth.redirect_uri)
         );
@@ -262,14 +263,73 @@ impl ConnectClient {
         }
     }
 
-    fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_auth(&self, req: reqwest::RequestBuilder, path: &str) -> reqwest::RequestBuilder {
         match &self.auth {
             ConnectAuth::ServiceAccount { jwt } => req.bearer_auth(jwt),
             ConnectAuth::OAuth {
                 access_token,
-                client_id,
-            } => req.bearer_auth(access_token).header("client_id", client_id),
+                team_id,
+            } => {
+                let req = req.header("oauth2Token", access_token);
+                if let Some(team) = team_id {
+                    req.header(
+                        if path.starts_with("/cds/") {
+                            "userID"
+                        } else {
+                            "teamId"
+                        },
+                        team,
+                    )
+                } else {
+                    req
+                }
+            }
         }
+    }
+
+    /// Resolve before any writes. Never pick the first team or app from an ambiguous response.
+    pub async fn resolve_app(&mut self, bundle: &str) -> AppResult<String> {
+        if bundle.is_empty()
+            || bundle.len() > 128
+            || !bundle
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+        {
+            return Err(AppError::InvalidHap("安装包中的应用包名无效".into()));
+        }
+        if matches!(self.auth, ConnectAuth::OAuth { .. }) {
+            let teams = self
+                .send(
+                    reqwest::Method::GET,
+                    "/ups/user-permission-service/v1/user-team-list",
+                    None,
+                )
+                .await?;
+            let id = unique_id(&teams, "teams", "id", None)?;
+            if let ConnectAuth::OAuth { team_id, .. } = &mut self.auth {
+                *team_id = Some(id);
+            }
+        }
+        let path = format!(
+            "/publish/v2/appid-list?packageName={}&packageTypes=7",
+            url_encode(bundle)
+        );
+        let apps = self.send(reqwest::Method::GET, &path, None).await?;
+        let app = unique_id(&apps, "appids", "value", Some(bundle))?;
+        // AGC can return the display name in key. In that case verify the ID by reverse lookup.
+        if apps["appids"][0]["key"].as_str() != Some(bundle) {
+            let ConnectAuth::OAuth {
+                team_id: Some(team),
+                ..
+            } = &self.auth
+            else {
+                return Err(AppError::NotLoggedIn);
+            };
+            let path = format!("/cds/app-distirbution/v1/all/app-brief-info/list?appId={app}");
+            let details = self.send(reqwest::Method::GET, &path, None).await?;
+            check_brief(&details, team, &app, bundle)?;
+        }
+        Ok(app)
     }
 
     async fn send(
@@ -279,7 +339,7 @@ impl ConnectClient {
         body: Option<&Value>,
     ) -> AppResult<Value> {
         let url = format!("{}{}", self.base_url, path);
-        let mut req = self.apply_auth(self.http.request(method, &url));
+        let mut req = self.apply_auth(self.http.request(method, &url), path);
         req = req.header("Accept", "application/json");
         if let Some(body) = body {
             req = req.header("Content-Type", "application/json").json(body);
@@ -292,7 +352,9 @@ impl ConnectClient {
             return Err(AppError::NotLoggedIn);
         }
         if status.as_u16() == 403 && !text.contains("\"code\"") && !text.contains("\"ret\"") {
-            return Err(AppError::RegionRejected);
+            return Err(AppError::Other(
+                "华为拒绝了请求，请检查开发者团队权限和有谱助手的接口授权。".into(),
+            ));
         }
 
         let parsed: Option<Value> = serde_json::from_str(&text).ok();
@@ -433,9 +495,9 @@ impl ConnectClient {
         let body = json!({
             "provisionName": format!("yopu-helper-debug-{}", now_unix()),
             "provisionType": 1,
-            "certId": maybe_number(cert_id),
+            "certId": cert_id.trim(),
             "appId": app_id,
-            "deviceIdList": [maybe_number(device_id)]
+            "deviceIdList": [device_id.trim()]
         });
         let value = self
             .send(reqwest::Method::POST, "/publish/v3/provision", Some(&body))
@@ -458,11 +520,52 @@ impl ConnectClient {
     }
 }
 
+fn check_brief(data: &Value, team: &str, app: &str, bundle: &str) -> AppResult<()> {
+    if let Some([info]) = data["appInfos"].as_array().map(Vec::as_slice) {
+        if info["appID"] == app && info["teamId"] == team && info["packageName"] == bundle {
+            return Ok(());
+        }
+    }
+    Err(AppError::Other(
+        "华为返回的应用与所选安装包不匹配，请检查账号与应用登记信息。".into(),
+    ))
+}
+
+fn unique_id(data: &Value, list: &str, field: &str, bundle: Option<&str>) -> AppResult<String> {
+    let entries = data.get(list).and_then(Value::as_array);
+    let id = entries
+        .filter(|rows| rows.len() == 1)
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.get(field))
+        .and_then(Value::as_str)
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= if bundle.is_some() { 20 } else { 64 }
+                && id.bytes().all(|b| b.is_ascii_digit())
+        });
+    id.map(String::from).ok_or_else(||AppError::Other(if let Some(name)=bundle {
+        format!("当前账号无法唯一匹配应用 {name}。请确认此应用已在华为登记，并使用有管理权限的账号。")
+    } else {
+        "无法确定唯一的华为开发者团队，请检查账号授权或在高级设置使用指定团队的服务账号。".into()
+    }))
+}
+
 fn check_agc_envelope(value: &Value) -> AppResult<()> {
     // 官方 Provisioning API 使用 {"ret":{"code":0,"msg":"..."}} 信封
     if let Some(ret) = value.get("ret") {
-        let code = ret.get("code").and_then(value_to_id).unwrap_or_default();
-        if !code.is_empty() && code != "0" {
+        if let Some(encoded) = ret.as_str() {
+            let inner: Value = serde_json::from_str(encoded)
+                .map_err(|_| AppError::Other("授权服务响应无效".into()))?;
+            if !inner.is_object() {
+                return Err(AppError::Other("授权服务响应无效".into()));
+            }
+            return check_agc_envelope(&json!({"ret":inner}));
+        }
+        let code = ret
+            .get("code")
+            .and_then(value_to_id)
+            .ok_or_else(|| AppError::Other("华为授权服务返回的状态无效，请稍后再试。".into()))?;
+        if code != "0" {
             let msg = ret
                 .get("msg")
                 .or_else(|| ret.get("message"))
@@ -531,16 +634,6 @@ fn value_to_id(value: &Value) -> Option<String> {
     }
 }
 
-fn maybe_number(input: &str) -> Value {
-    let trimmed = input.trim();
-    if !trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = trimmed.parse::<u64>() {
-            return json!(n);
-        }
-    }
-    json!(trimmed)
-}
-
 /// AGC 证书申请接口要求 CSR 使用 NEW CERTIFICATE REQUEST 头。
 pub fn normalize_csr_pem(csr_pem: &str) -> String {
     csr_pem
@@ -582,6 +675,103 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn oauth_lookup_checks_team_and_reverse_mapping_before_writes() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let peer = std::thread::spawn(move || {
+            for (path, header, response) in [
+                (
+                    "/ups/user-permission-service/v1/user-team-list",
+                    "",
+                    json!({"teams":[{"id":"88"}]}),
+                ),
+                (
+                    "/publish/v2/appid-list?packageName=com.linksc.cadenza&packageTypes=7",
+                    "teamid: 88",
+                    json!({"appids":[{"key":"Cadenza","value":"101"}]}),
+                ),
+                (
+                    "/cds/app-distirbution/v1/all/app-brief-info/list?appId=101",
+                    "userid: 88",
+                    json!({"appInfos":[{"appID":"101","teamId":"88","packageName":"com.linksc.cadenza"}]}),
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let mut buf = Vec::new();
+                while !buf.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0; 1];
+                    stream.read_exact(&mut byte).unwrap();
+                    buf.push(byte[0]);
+                }
+                let req = String::from_utf8(buf).unwrap();
+                assert!(req.starts_with(&format!("GET {path} ")));
+                let headers = req.to_lowercase();
+                assert!(headers.contains("oauth2token: fake-session") && headers.contains(header));
+                assert!(!headers.contains("authorization:") && !headers.contains("client_id:"));
+                let body = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let mut client = ConnectClient {
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            base_url,
+            auth: ConnectAuth::OAuth {
+                access_token: "fake-session".into(),
+                team_id: None,
+            },
+        };
+        assert_eq!(
+            client.resolve_app("com.linksc.cadenza").await.unwrap(),
+            "101"
+        );
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn resolve_only_exact_authorized_application() {
+        let bundle = "com.linksc.yvideo";
+        let resolve = |v: &Value| unique_id(v, "appids", "value", Some(bundle));
+        let pair = serde_json::json!({"key":"YPlayer","value":"12345678"});
+        let info = serde_json::json!({"appInfos":[{"packageName":bundle,"appID":"12345678","teamId":"8"}]});
+        assert!(check_brief(&info, "8", "12345678", bundle).is_ok());
+        assert!(check_brief(&info, "8", "12345678", "com.linksc.cadenza").is_err());
+        assert!(check_brief(&info, "9", "12345678", bundle).is_err());
+        assert_eq!(
+            resolve(&serde_json::json!({"appids":[pair]})).unwrap(),
+            "12345678"
+        );
+        for bad in [
+            serde_json::json!({"appids":[]}),
+            serde_json::json!({"appids":[pair,pair]}),
+            serde_json::json!({"appids":[{"key":"com.linksc.cadenza","value":null}]}),
+            serde_json::json!({"appids":[{"key":bundle,"value":" "}]}),
+        ] {
+            assert!(resolve(&bad).is_err());
+        }
+        assert!(unique_id(
+            &serde_json::json!({"teams":[{"id":"1"},{"id":"2"}]}),
+            "teams",
+            "id",
+            None
+        )
+        .is_err());
+    }
+
     #[test]
     fn url_encode_works() {
         assert_eq!(
@@ -600,6 +790,7 @@ mod tests {
         let client = AgcClient::new(config).unwrap();
         let url = client.authorize_url();
         assert!(url.contains("response_type=code"));
+        assert!(url.contains("agc%2Fpublish") && url.contains("agc%2Fdevelop"));
         assert!(url.contains("client_id=test-client"));
         assert!(url.contains("redirect_uri=https%3A%2F%2Fexample.com%2Fcallback"));
     }
@@ -651,6 +842,10 @@ mod tests {
         assert!(check_agc_envelope(&ok).is_ok());
         let bad: Value = serde_json::from_str(r#"{"ret":{"code":204144772,"msg":"dup"}}"#).unwrap();
         assert!(check_agc_envelope(&bad).is_err());
+        assert!(check_agc_envelope(&json!({"ret":ok["ret"].to_string()})).is_ok());
+        assert!(check_agc_envelope(&json!({"ret":bad["ret"].to_string()})).is_err());
+        assert!(check_agc_envelope(&json!({"ret":"{}"})).is_err());
+        assert!(check_agc_envelope(&json!({"ret":"bad-json"})).is_err());
     }
 
     #[test]

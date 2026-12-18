@@ -35,3 +35,8 @@ rand = "0.8"
 url = "2"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 sha2 = "0.10"
+yopu_hdc_bridge = { path = "../../harmony/native/hdc_bridge" }
+yopu-hdc-transport = { path = "../../harmony/native/hdc_transport/hdc" }
+libusb1-sys = { version = "0.7", features = ["vendored"] }
+ring = "0.17"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }

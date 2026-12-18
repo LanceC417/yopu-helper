@@ -12,16 +12,17 @@
 npm install --prefix apps/desktop
 npm run desktop:build                 # 仅前端类型检查与构建
 npm run desktop:tauri -- dev          # 开发运行
-npm run desktop:tauri -- build        # 打包当前平台
+npm run desktop:dmg                   # macOS 打包 DMG（固定 Finder 安装布局）
+npm run desktop:tauri -- build        # Windows 打包
 ```
 
-首次克隆后如缺少图标，或修改图标源文件后，生成三端全套图标：
+首次克隆后如缺少图标，或修改图标源文件后，生成四端图标：
 
 ```bash
 npm run icons:generate
 ```
 
-该命令使用 `icon-manifest.json` 生成桌面/Android/鸿蒙图标，并单独用 `logo-macos.svg` 生成满版 `icon.icns`，避免 macOS 26+ 给透明图标套上灰色系统底板。四端 App 图标与界面 logo 统一采用黑底 + 白色提手 + 有谱 / YOPU 的完整图标；界面 logo 四角透明，App 图标由系统裁切圆角。
+只需编辑 `apps/desktop/src/assets/logo.svg`。生成脚本共用同一套提手和文字排版，为 macOS 和鸿蒙输出满版黑底，为 Windows 和应用内界面保留透明圆角，为 Android 自适应图标生成带安全留白的彩色和单色前景。
 
 Rust 测试：
 
@@ -33,6 +34,8 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 - macOS：`apps/desktop/src-tauri/target/release/bundle/dmg/`
 - Windows：`apps/desktop/src-tauri/target/release/bundle/msi/` 与 `nsis/`
+
+macOS DMG 使用独立打包脚本，将 Tauri 构建的 .app 原样复制进磁盘映像，固定 900×480 Finder 安装窗口、160px 图标和 Applications 拖拽位置，并为挂载卷单独生成透明圆角 ICNS。不会依赖 Finder AppleScript、也不会改写应用本身的满版图标。
 
 ### 发布与签名
 

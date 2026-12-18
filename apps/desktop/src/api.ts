@@ -20,6 +20,7 @@ export interface HapInfo {
   moduleName: string;
   deviceTypes: string[];
   fileSize: number;
+  sha256: string;
 }
 
 export interface SigningMaterial {
@@ -74,6 +75,7 @@ export interface ImportSigningInput {
 
 export interface InstallResult {
   signedHapPath: string;
+  expiresAt: number;
   message: string;
 }
 
@@ -188,12 +190,6 @@ export const api = {
   /** 是否已有有效登录态 */
   hasSession: () => invoke<boolean>("has_session"),
 
-  /** 注册设备 + 申请调试证书 + 申请 Profile */
-  /// forceRefresh=true 仅在用户明确续期时使用：跳过缓存，重新申请 Profile，
-  /// 但仍可复用同账号/应用的证书与密钥；失败不会删除旧材料。
-  prepareSigning: (device: DeviceInfo, forceRefresh = false) =>
-    invoke<SigningMaterial>("prepare_signing", { device, forceRefresh }),
-
   /** 保存 AGC 应用 ID（在线签名的独立入口配置，不产生远程调用） */
   saveAgcAppId: (appId: string) =>
     invoke<ServiceAccountView>("save_agc_app_id", { appId }),
@@ -216,8 +212,8 @@ export const api = {
   parseHap: (path: string) => invoke<HapInfo>("parse_hap", { path }),
 
   /** 签名并安装到设备 */
-  signAndInstall: (device: DeviceInfo, hapPath: string) =>
-    invoke<InstallResult>("sign_and_install", { device, hapPath }),
+  signAndInstall: (device: DeviceInfo, hapPath: string, expectedHash: string, forceRefresh = false) =>
+    invoke<InstallResult>("sign_and_install", { device, hapPath, expectedHash, forceRefresh }),
 
   /** 续期状态检查 */
   checkRenewal: () => invoke<RenewalStatus>("check_renewal"),

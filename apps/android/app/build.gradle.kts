@@ -14,6 +14,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        val oauthClient = providers.environmentVariable("YOPU_OAUTH_CLIENT_ID").orNull.orEmpty()
+        require(oauthClient.matches(Regex("[A-Za-z0-9_.-]*")))
+        buildConfigField("String", "OAUTH_CLIENT_ID", "\"$oauthClient\"")
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -37,6 +40,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     externalNativeBuild {

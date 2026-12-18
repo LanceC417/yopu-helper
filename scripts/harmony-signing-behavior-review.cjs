@@ -150,6 +150,44 @@ async function pickScenario(order, cancelSlot) {
   return { picked, mem, api, selectCalls }
 }
 ;(async () => {
+  {
+    const {auth} = makeFixture({mode:'oauth'})
+    for (const ret of [{code:0}, JSON.stringify({code:"0"})]) {
+      const envelope = {ret}
+      auth.checkAgcEnvelope(envelope)
+      check(String(envelope.ret.code) === '0', '解析团队查询的返回状态')
+    }
+    for (const ret of ['bad-json','{}','null',JSON.stringify({code:403})]) {
+      let rejected = false
+      try { auth.checkAgcEnvelope({ret}) } catch { rejected = true }
+      check(rejected, '拒绝无效状态或未获授权的查询结果')
+    }
+  }
+  for (const [bundle,id] of [['com.linksc.cadenza','101'],['com.linksc.yvideo','102']]) {
+    const f = makeFixture({mode:'oauth',appId:''})
+    const send = f.auth.agcSend
+    const queries = []
+    f.auth.agcSend = async (m,path,body) => {
+      if (m === 'GET' && path.endsWith('/user-team-list')) { queries.push(path); return '{"teams":[{"id":"88"}]}' }
+      if (m === 'GET' && path.includes('/appid-list?')) { queries.push(path); return JSON.stringify({appids:[{key:id==='101'?'Cadenza':bundle,value:id}]}) }
+      if (m === 'GET' && path.endsWith('app-brief-info/list?appId=101')) return JSON.stringify({appInfos:[{packageName:bundle,teamId:'88',appID:id}]})
+      if (path.endsWith('/provision')) check(JSON.parse(body).appId === id, '申请绑定查询到的应用 ID ' + bundle)
+      return send(m,path,body)
+    }
+    await f.auth.resolveSigningApp(bundle)
+    await f.svc.ensureMaterials('phone',bundle,'D1',()=>{})
+    check(queries.length===2 && queries[1].includes('packageName='+bundle+'&packageTypes=7') && f.meta.signing_cache_appid===id && !f.auth.getAppId(), '免填 ID 完成模拟申请且隔离服务账号配置 ' + bundle)
+  }
+  for (const [teams,apps] of [[[],[]],[[{id:'1'},{id:'2'}],[]],[[{id:'1'}],[]],[[{id:'1'}],[{key:'other',value:'99'}]]]) {
+    const f = makeFixture({mode:'oauth',appId:'999'})
+    let writes = 0
+    f.auth.agcSend = async (m,path) => {
+      if (m !== 'GET') writes++
+      return JSON.stringify(path.endsWith('/user-team-list') ? {teams} : {appids:apps})
+    }
+    await rejects(f.auth.resolveSigningApp('com.linksc.cadenza'), /团队|匹配/, '授权不明确')
+    check(writes===0, '无权或错包时不注册设备、不申请证书')
+  }
   // P0-1：选材会话隔离
   for (const order of [['p12', 'p7b'], ['p7b', 'p12']]) {
     const r = await pickScenario(order)

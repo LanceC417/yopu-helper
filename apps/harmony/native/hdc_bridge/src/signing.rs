@@ -26,7 +26,7 @@ const SIGNATURE_SCHEME_V1_BLOCK_ID: u32 = 0x2000_0000;
 const HAP_CODE_SIGN_BLOCK_ID: u32 = 0x3000_0001;
 const HAP_SIG_BLOCK_MAGIC_V2: [u8; 16] = *b"HAP Sig Block 42";
 const HAP_SIG_BLOCK_MAGIC_V3: [u8; 16] = *b"<hap sign block>";
-const COMPATIBLE_VERSION: u32 = 9;
+pub const COMPATIBLE_VERSION: u32 = 9;
 const ECDSA_WITH_SHA256_ID: u32 = 0x201;
 const FSVERITY_BLOCK_SIZE: usize = 4096;
 
@@ -242,7 +242,7 @@ fn load_secret_key(path: &Path) -> Result<SecretKey, String> {
     SecretKey::from_pkcs8_der(&der).map_err(|e| format!("私钥解析失败：{e}"))
 }
 
-fn build_csr_pem(secret: &SecretKey) -> Result<String, String> {
+pub fn build_csr_pem(secret: &SecretKey) -> Result<String, String> {
     let signing_key = SigningKey::from(secret);
     let public = secret.public_key().to_encoded_point(false);
     let mut spki_content = Vec::new();
@@ -1747,6 +1747,19 @@ fn sign_hap_with_compat(
     profile_path: &str,
     compatible_version: u32,
 ) -> Result<(), String> {
+    let secret = load_secret_key(Path::new(key_path))?;
+    sign_with_key(input_hap, output_hap, secret, cert_path, profile_path, compatible_version)
+}
+
+/// Desktop keeps keys encrypted on disk. Accept the decrypted key directly, without a temporary PEM.
+pub fn sign_with_key(
+    input_hap: &str,
+    output_hap: &str,
+    secret: SecretKey,
+    cert_path: &str,
+    profile_path: &str,
+    compatible_version: u32,
+) -> Result<(), String> {
     let input = Path::new(input_hap);
     if !input.is_file() {
         return Err("找不到要签名的 HAP 文件".into());
@@ -1759,7 +1772,6 @@ fn sign_hap_with_compat(
     let profile = validate_signing_profile(&profile_raw, unix_time_now())?;
     let cert_bytes = fs::read(cert_path).map_err(|e| format!("读取证书失败：{e}"))?;
     let certs = parse_certificates(&cert_bytes)?;
-    let secret = load_secret_key(Path::new(key_path))?;
     // 在任何 HAP 输出之前拒绝错配材料；JNI 与 NAPI 共用本入口，不能只依赖申请端校验。
     verify_material_binding(&certs, &secret)?;
     let owner_id = profile_owner_id(&profile)?;
@@ -2225,6 +2237,33 @@ mod tests {
             .unwrap();
         writer.write_all(&[0u8; 256]).unwrap();
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn desktop_key_signs_package_and_rejects_wrong_profile() {
+        use crate::test_materials::{debug_profile_json_with_bundle_name, wrap_profile_cms};
+        let mats = synth();
+        let input = mats.dir.join("sample.hap");
+        synth_unsigned_hap(&input, "com.yopu.test");
+        let input = std::env::var_os("YOPU_TEST_UNSIGNED_HAP").map(std::path::PathBuf::from).unwrap_or(input);
+        let input = input.to_str().unwrap();
+        let bundle = hap_bundle_name(input).unwrap();
+        let output = mats.dir.join("desktop.hap");
+        let sign = || sign_with_key(
+            input, output.to_str().unwrap(), load_secret_key(&mats.key_pem).unwrap(),
+            mats.cert_pem.to_str().unwrap(), mats.profile_p7b.to_str().unwrap(), COMPATIBLE_VERSION
+        );
+        let use_profile = |name| fs::write(&mats.profile_p7b,wrap_profile_cms(&debug_profile_json_with_bundle_name(
+            1_700_000_000, 4_102_444_800, name
+        ))).unwrap();
+        use_profile("com.yopu.wrong");
+        assert!(sign().is_err());
+        assert!(!output.exists());
+        use_profile(&bundle);
+        sign().unwrap();
+        assert_eq!(hap_bundle_name(output.to_str().unwrap()).unwrap(),bundle);
+        assert!(fs::read(&output).unwrap().windows(HAP_SIG_BLOCK_MAGIC_V3.len()).any(|w|w==HAP_SIG_BLOCK_MAGIC_V3));
+        fs::remove_dir_all(&mats.dir).unwrap();
     }
 
     #[test]

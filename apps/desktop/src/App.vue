@@ -22,7 +22,7 @@ import logoUrl from "./assets/logo.svg";
 
 type ThemeMode = "system" | "light" | "dark";
 type LocaleMode = "system" | "zh" | "en";
-type View = "main" | "settings";
+type View = "main" | "settings" | "apps";
 
 function readStored(key: string): string | null {
   try {
@@ -49,8 +49,8 @@ let splashHideTimer: number | undefined;
 const view = ref<View>("main");
 const stageRef = ref<HTMLElement | null>(null);
 
-// 四步向导状态机：1 连接设备 → 2 登录华为账号 → 3 选择 HAP → 4 签名安装
-const step = ref(1);
+// 在安装页、账号授权和应用记录间保留已选的包与设备。
+
 const busy = ref(false);
 const error = ref("");
 
@@ -83,6 +83,36 @@ const serviceAccountJsonPath = ref("");
 const serviceAccountMessage = ref("");
 
 const hap = ref<HapInfo | null>(null);
+interface RecentInstall {
+  file: HapInfo;
+  deviceId: string;
+  model: string;
+  expiresAt: number;
+  source: string;
+}
+function storedInstalls(): RecentInstall[] {
+  try {
+    const saved: RecentInstall[] = JSON.parse(readStored("yopu.installs") || "[]");
+    return saved.filter(item => typeof item?.file?.path === "string" && /^[a-f0-9]{64}$/.test(item.file.sha256)
+      && typeof item.deviceId === "string" && Number.isFinite(item.expiresAt)).slice(0, 50);
+  } catch { return []; }
+}
+const installs = ref<RecentInstall[]>(storedInstalls());
+const currentId = ref("");
+async function deviceDigest(udid: string) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(udid)));
+  return Array.from(bytes, b => b.toString(16).padStart(2,"0")).join("");
+}
+watch(() => device.value?.udid, async udid => {
+  currentId.value = "";
+  if (!udid) return;
+  const digest = await deviceDigest(udid);
+  if (device.value?.udid === udid) currentId.value = digest;
+});
+function remember(items: RecentInstall[]) {
+  installs.value = items.slice(0, 50);
+  writeStored("yopu.installs", JSON.stringify(installs.value));
+}
 const progress = ref<ProgressEvent | null>(null);
 const installMessage = ref("");
 const deviceNotice = ref("");
@@ -143,9 +173,14 @@ function t(key: string, params?: Record<string, string | number>): string {
   return translate(locale.value, key, params);
 }
 
-const stepTitles = computed(() =>
-  ["steps.connect", "steps.login", "steps.pick", "steps.install"].map((key) => t(key)),
-);
+const ui = (zh: string, en: string) => locale.value === "zh" ? zh : en;
+const authorized = computed(() => signingSource.value === "imported" || serviceAccountActive.value || loggedIn.value);
+const changeDevice = ref(false);
+function home() {
+  view.value = "main";
+  error.value = "";
+  void nextTick(() => stageRef.value?.scrollTo({ top: 0 }));
+}
 
 const themeOptions = computed(() => [
   { value: "system" as const, label: t("settings.theme.system") },
@@ -158,12 +193,6 @@ const languageOptions = computed(() => [
   { value: "zh" as const, label: t("settings.language.zh") },
   { value: "en" as const, label: t("settings.language.en") },
 ]);
-
-const oauthLoopback = computed(() => {
-  const uri = oauthRedirectUri.value.trim();
-  if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+(\/[^?#]*)?$/.test(uri)) return false;
-  return true;
-});
 
 const consoleUrl = computed(() =>
   locale.value === "zh"
@@ -363,31 +392,11 @@ async function importSigningMaterials() {
   }
 }
 
-/// 向导步骤准入：缺设备不让进第 2 步及以后；缺签名材料不让进第 3 步及以后；
-/// 缺 HAP 不让进第 4 步。侧边栏与下一步按钮共用，保证前后端一致。
-function canGoStep(target: number): boolean {
-  if (target <= 1) return true;
-  if (!device.value) return false;
-  if (target === 2) return true;
-  const hasMaterial = signing.value !== null || signingSource.value === "imported";
-  if (target === 3) return hasMaterial;
-  return hasMaterial && hap.value !== null;
-}
-
-function selectStep(target: number) {
-  if (target !== step.value && !canGoStep(target)) return;
-  error.value = "";
-  step.value = target;
-  view.value = "main";
-  void nextTick(() => {
-    stageRef.value?.scrollTo({ top: 0 });
-    if (target === 1) void refreshDevices({ silent: true });
-  });
-}
-
 /// 选择设备：切换到另一台设备时清掉旧签名状态（签名材料按设备申请，
 /// 不得沿用到新设备），避免误装。
 function selectDevice(d: DeviceInfo) {
+  if (busy.value) return;
+  changeDevice.value = false;
   awaitingDeviceChoice = false;
   deviceNotice.value = "";
   if (device.value && device.value.target !== d.target) {
@@ -432,7 +441,7 @@ function applyDevices(list: DeviceInfo[]) {
     deviceNotice.value = t("step1.targetDisconnected");
     invalidateDeviceTarget();
   } else {
-    device.value = matched ?? list[0];
+    device.value = matched ?? (list.length === 1 ? list[0] : null);
   }
 }
 
@@ -458,7 +467,7 @@ async function refreshDevices(options: { silent?: boolean } = {}) {
 let devicePollTimer: number | undefined;
 function pollDevices() {
   if (document.hidden || busy.value || discovering) return;
-  if (view.value !== "main") return;
+  if (view.value === "settings") return;
   void refreshDevices({ silent: true });
 }
 
@@ -629,31 +638,6 @@ async function submitOauthCode() {
   }
 }
 
-async function prepareSigning(forceRefresh = false) {
-  if (!device.value || busy.value) return;
-  const material = await run(() => api.prepareSigning(device.value!, forceRefresh));
-  if (material) {
-    signing.value = material;
-    renewal.value = (await run(() => api.checkRenewal())) ?? renewal.value;
-  }
-}
-
-const appIdSaved = ref(false);
-let appIdTimer: number | undefined;
-async function saveAppId() {
-  appIdSaved.value = false;
-  const view = await run(() => api.saveAgcAppId(serviceAccountAppId.value.trim()));
-  if (view) {
-    applyServiceAccount(view);
-    loggedIn.value = (await run(() => api.hasSession())) ?? loggedIn.value;
-    appIdSaved.value = true;
-    if (appIdTimer) window.clearTimeout(appIdTimer);
-    appIdTimer = window.setTimeout(() => {
-      appIdSaved.value = false;
-    }, 1800);
-  }
-}
-
 /// 切回在线申请：只切换来源，保留已导入的材料文件与钥匙串口令，
 /// 回到 OAuth / Service Account 流程。删除材料走 clearImported（需二次确认）。
 async function backToOnline() {
@@ -686,15 +670,62 @@ async function pickHap() {
     filters: [{ name: "HAP", extensions: ["hap"] }],
   });
   if (typeof selected !== "string") return;
-  const info = await run(() => api.parseHap(selected));
-  if (info) hap.value = info;
+  await loadPackage(selected);
 }
 
-async function signAndInstall() {
-  if (!device.value || !hap.value) return;
+async function loadPackage(path: string) {
+  if (busy.value) return;
+  home();
   installMessage.value = "";
-  const result = await run(() => api.signAndInstall(device.value!, hap.value!.path));
-  if (result) installMessage.value = result.message;
+  progress.value = null;
+  hap.value = null;
+  if (!/\.hap$/i.test(path)) {
+    error.value = ui("请选择一个 .hap 安装包", "Choose one .hap file");
+    return;
+  }
+  hap.value = await run(() => api.parseHap(path));
+}
+
+function showApps() {
+  view.value = "apps";
+  error.value = "";
+  installMessage.value = "";
+  void nextTick(() => stageRef.value?.scrollTo({ top: 0 }));
+}
+async function logout() {
+  if (await run(async () => { await api.logoutOauth(); return true; })) {
+    loggedIn.value = false;
+    oauthAutoCallback.value = null;
+    installMessage.value = "";
+    renewal.value = await run(() => api.checkRenewal());
+  }
+}
+
+async function signAndInstall(renew = false, previous?: RecentInstall) {
+  const target = device.value;
+  const file = previous?.file ?? hap.value;
+  if (!target || !file || busy.value || !authorized.value) return;
+  if (previous && !previous.file.sha256) return;
+  installMessage.value = "";
+  progress.value = null;
+  const source = signingSource.value === "imported" ? "imported" : authMode.value;
+  if (previous && (previous.deviceId !== currentId.value || previous.source !== source || source === "imported")) return;
+  const result = await run(() => api.signAndInstall(target, file.path, file.sha256, renew));
+  progress.value = null;
+  if (!result) {
+    if (error.value.includes("重新登录") && authMode.value === "oauth") loggedIn.value = false;
+    return;
+  }
+  installMessage.value = result.message;
+  if (result.expiresAt > 0) {
+    const deviceId = await deviceDigest(target.udid);
+    const others = installs.value.filter(i => i.deviceId !== deviceId || i.file.bundleName !== file.bundleName);
+    remember([{ deviceId, model: target.model, file, source, expiresAt: result.expiresAt }, ...others]);
+    if (previous && previous.expiresAt >= result.expiresAt) {
+      installMessage.value += ui(" 签名有效期未延长。"," Signature expiry did not extend.");
+    }
+  }
+  renewal.value = (await run(() => api.checkRenewal())) ?? renewal.value;
 }
 
 const unlisteners: Array<() => void> = [];
@@ -744,6 +775,10 @@ onMounted(async () => {
     }
     await refreshSavedImported();
     await refreshDevices({ silent: true });
+    unlisteners.push(await getCurrentWindow().onDragDropEvent(({ payload }) => {
+      if (payload.type !== "drop" || busy.value || view.value !== "main") return;
+      void loadPackage(payload.paths.length === 1 ? payload.paths[0] : "");
+    }));
   } finally {
     // 启动页至少停留 1 秒，且不可跳过；首屏数据加载完成后再淡出。
     const remaining = Math.max(0, SPLASH_HOLD_MS - (Date.now() - splashStart));
@@ -786,45 +821,27 @@ onUnmounted(() => {
 
       <div class="layout">
         <aside class="sidebar">
-          <nav class="card flow-card" :aria-label="t('steps.title')">
-            <div class="side-label">{{ t("steps.title") }}</div>
-            <ol class="steps">
-              <li
-                v-for="(title, i) in stepTitles"
-                :key="i"
-                tabindex="0"
-                :class="{
-                  active: view === 'main' && step === i + 1,
-                  done: view === 'main' && step > i + 1,
-                  locked: !canGoStep(i + 1),
-                }"
-                @click="selectStep(i + 1)"
-                @keyup.enter="selectStep(i + 1)"
-              >
-                <span class="step-num">{{ i + 1 }}</span>
-                <span class="step-label">{{ title }}</span>
-              </li>
-            </ol>
-          </nav>
-
-          <div v-if="renewal?.needsRenewal" class="alert warn side-alert renewal-alert">
-            <span>
-              {{
-                renewal.daysLeft == null
-                  ? t("renewal.warningUnknown")
-                  : t("renewal.warning", { days: renewal.daysLeft ?? 0 })
-              }}
-            </span>
-            <button
-              v-if="renewal.source !== 'imported'"
-              type="button"
-              class="small-action"
-              :disabled="busy || !loggedIn || !device || !serviceAccountAppId.trim()"
-              @click="prepareSigning(true)"
-            >
-              {{ t("renewal.renewNow") }}
+          <nav class="card flow-card">
+            <button type="button" class="home-link" :class="{ ghost: view !== 'main' }" @click="home">
+              {{ ui("首页","Home") }}
             </button>
-          </div>
+            <button class="home-link" :class="{ ghost: view !== 'apps' }" @click="showApps" :disabled="busy">
+              {{ ui("我的应用","My apps") }} · {{ installs.length }}
+            </button>
+            <div class="account-summary">
+              <strong>{{ signingSource === "imported" ? ui("本地签名","Local signing") : serviceAccountActive ? ui("服务账号","Service account") : ui("华为账号","Huawei ID") }}</strong>
+              <span v-if="authorized" class="small muted">{{ ui("已就绪","Ready") }}</span>
+              <span v-else-if="oauthConfigured" class="small muted">{{ ui("登录后可为账号有权限的应用申请签名。","Sign in to sign apps you manage.") }}</span>
+              <button class="ghost" v-if="loggedIn && !serviceAccountActive && signingSource !== 'imported'" @click="logout" :disabled="busy">{{ ui("退出登录","Sign out") }}</button>
+              <button v-if="!authorized && oauthConfigured" class="secondary" :disabled="busy || oauthWaiting" @click="openOauth">
+                {{ oauthWaiting ? ui("等待授权…","Waiting…") : ui("登录华为账号","Sign in") }}
+              </button>
+              <template v-else-if="!authorized">
+                <span class="small muted">{{ ui("此版本尚未配置华为登录。可在设置中使用已有签名。","Huawei sign-in is unavailable in this build. Use existing signing files in Settings.") }}</span>
+                <button class="secondary" @click="openSettings('oauth')">{{ t("nav.settings") }}</button>
+              </template>
+            </div>
+          </nav>
 
           <button
             type="button"
@@ -855,32 +872,53 @@ onUnmounted(() => {
             <span class="settings-chevron" aria-hidden="true">›</span>
           </button>
 
-          <div class="card tips-card">
-            <div class="side-label">{{ t("steps.sideTitle") }}</div>
-            <p class="small muted">{{ t("tips.multiDevice") }}</p>
-            <p class="small muted">{{ t("footer.disclaimer") }}</p>
-          </div>
         </aside>
 
-        <section class="stage" ref="stageRef" :aria-label="view === 'main' ? stepTitles[step - 1] : t('settings.title')">
+        <section class="stage" ref="stageRef" :aria-label="view === 'main' ? ui('安装应用','Install apps') : view === 'apps' ? ui('我的应用','My apps') : t('settings.title')">
           <div class="card content-panel">
             <template v-if="view === 'main'">
-            <!-- 第 1 步：连接设备 -->
-            <section v-if="step === 1" class="step-content">
-              <div class="section-head">
-                <div>
-                  <h2>{{ t("steps.connect") }}</h2>
-                  <p class="section-desc">{{ t("step1.desc") }}</p>
+              <section class="step-content installer">
+                <div class="section-head">
+                  <h2>{{ ui("安装应用","Install apps") }}</h2>
+                  <button v-if="device" class="secondary small-action" :disabled="busy" @click="changeDevice = !changeDevice">
+                    {{ device.model }} · {{ changeDevice ? ui("收起","Close") : ui("切换","Change") }}
+                  </button>
                 </div>
-              </div>
-
+                <div class="package-picker">
+                  <span class="file-mark" aria-hidden="true">HAP</span>
+                  <strong>{{ hap ? hap.bundleName : ui("拖入一个 HAP 安装包","Drop a HAP file here") }}</strong>
+                  <span class="small muted" v-if="hap">{{ hap.versionName }} · {{ (hap.fileSize / 1048576).toFixed(1) }} MB · {{ hap.deviceTypes.join(" / ") }}</span>
+                  <button type="button" :disabled="busy" :class="{secondary: hap}" @click="pickHap">
+                    {{ hap ? ui("更换安装包","Change package") : ui("选择安装包","Choose package") }}
+                  </button>
+                </div>
+                <div v-if="!authorized && oauthAutoCallback === false">
+                <details class="mini-details manual" :open="oauthAutoCallback === false">
+                  <summary>{{ t("step2.manualSummary") }}</summary>
+                  <p v-if="oauthAutoCallback === false" class="muted small">
+                    {{ t("step2.manualDesc") }}
+                  </p>
+                  <div class="row">
+                    <input v-model="oauthCode" :placeholder="t('step2.codePlaceholder')" />
+                    <button
+                      class="secondary"
+                      :disabled="busy || !oauthCode.trim()"
+                      @click="submitOauthCode"
+                    >
+                      {{ t("step2.confirmCode") }}
+                    </button>
+                  </div>
+                </details>
+                </div>
+                <div v-if="!device || changeDevice" class="targets">
+                  <strong>{{ ui("连接设备","Connect a device") }}</strong>
               <p v-if="deviceNotice" class="alert warn device-notice" role="status">{{ deviceNotice }}</p>
               <ul v-if="devices.length" class="device-list">
                 <li
                   v-for="d in devices"
                   :key="d.target"
                   :class="{ selected: device?.target === d.target }"
-                  @click="selectDevice(d)"
+                  tabindex="0" role="button" @keyup.enter="selectDevice(d)" @click="selectDevice(d)"
                 >
                   <div class="device-main">
                     <strong>{{ d.model }}</strong>
@@ -889,31 +927,8 @@ onUnmounted(() => {
                     </span>
                   </div>
                   <span class="small muted">{{ d.osVersion }} · {{ d.target }}</span>
-                  <small class="muted">{{ t("step1.udid", { udid: d.udid }) }}</small>
                 </li>
               </ul>
-              <div v-else class="empty-state">
-                <div class="phone" aria-hidden="true">
-                  <span class="phone-notch"></span>
-                  <span class="phone-screen">
-                    <svg viewBox="0 0 32 32">
-                      <path d="M16 3.2 27.6 9 16 14.8 4.4 9Z" fill="#34d97a" />
-                      <path d="M4.4 9 16 14.8V29L4.4 23.2Z" fill="#22c55e" />
-                      <path d="M27.6 9 16 14.8V29l11.6-5.8Z" fill="#159447" />
-                      <path
-                        d="M16 3.2 27.6 9 16 14.8 4.4 9ZM4.4 9 16 14.8V29L4.4 23.2ZM27.6 9 16 14.8V29l11.6-5.8Z"
-                        fill="none"
-                        stroke="#07140c"
-                        stroke-width="1.6"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
-                  </span>
-                </div>
-                <strong>{{ t("step1.emptyTitle") }}</strong>
-                <p>{{ t("step1.emptyHint") }}</p>
-              </div>
-
               <div class="connection">
                 <div class="connection-head">
                   <span class="field-label">{{ t("step1.quickTitle") }}</span>
@@ -985,404 +1000,41 @@ onUnmounted(() => {
                   <p class="method-help">{{ t("step1.wirelessGuide") }}</p>
                 </div>
               </div>
+                </div>
+                <p v-if="hap && !authorized" class="small muted">{{ ui("登录或导入已有签名后，可继续安装这个应用。","Sign in or import signing materials to continue.") }}</p>
+                <div v-if="hap && device && authorized" class="install-actions">
+                  <button :disabled="busy" @click="signAndInstall()">{{ ui("安装到 ","Install on ") }}{{ device.model }}</button>
 
-              <div class="section-footer">
-                <button :disabled="!device" @click="step = 2">{{ t("common.next") }}</button>
-              </div>
-            </section>
-
-            <!-- 第 2 步：登录华为账号 + 申请签名材料 -->
-            <section v-if="step === 2" class="step-content">
-              <div class="section-head">
-                <div>
-                  <h2>{{ t("steps.login") }}</h2>
-                  <p class="section-desc">{{ t("step2.desc") }}</p>
                 </div>
-                <span v-if="signingSource === 'imported'" class="status-pill ok">
-                  {{ t("step2.signingReady") }}
-                </span>
-                <span v-else-if="loggedIn" class="status-pill ok">{{ t("step2.loggedIn") }}</span>
-              </div>
-
-              <section
-                v-if="signingSource !== 'imported' && serviceAccountActive"
-                class="compact-card"
-              >
-                <div class="compact-head">
-                  <div>
-                    <strong>{{ t("settings.serviceAccount") }}</strong>
-                    <p>
-                      {{
-                        serviceAccountAppId
-                          ? t("settings.step2.serviceActive", { appId: serviceAccountAppId })
-                          : t("settings.step2.serviceMissingApp")
-                      }}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    class="secondary small-action"
-                    @click="openSettings('oauth')"
-                  >
-                    {{ t("nav.settings") }}
-                  </button>
-                </div>
-              </section>
-
-              <section
-                v-if="signingSource !== 'imported' && savedImported"
-                class="compact-card"
-                data-testid="step2-saved-import"
-              >
-                <div class="compact-head">
-                  <div>
-                    <strong>
-                      {{ t("savedImport.title") }}
-                      <span v-if="savedImported.legacy" class="status-pill">
-                        {{ t("savedImport.legacy") }}
-                      </span>
-                    </strong>
-                    <p>{{ savedImportedDetail }}</p>
-                  </div>
-                  <button
-                    type="button"
-                    class="secondary small-action"
-                    :disabled="busy"
-                    data-testid="step2-restore-imported"
-                    @click="restoreSavedImported"
-                  >
-                    {{ t("savedImport.restore") }}
-                  </button>
-                </div>
-                <p class="small muted">{{ t("savedImport.note") }}</p>
-              </section>
-
-              <section v-if="signingSource === 'imported'" class="compact-card">
-                <div class="compact-head">
-                  <div>
-                    <strong>{{ t("step2.signingReady") }}</strong>
-                    <p>
-                      {{
-                        profileExpiryText
-                          ? t("step2.importedActive", { date: profileExpiryText })
-                          : t("step2.importedNoExpiry")
-                      }}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    class="secondary small-action"
-                    @click="openSettings('import')"
-                  >
-                    {{ t("nav.settings") }}
-                  </button>
-                </div>
-                <p class="small muted">{{ t("step2.importedNote") }}</p>
-                <div class="module-actions">
-                  <button
-                    type="button"
-                    class="ghost"
-                    :disabled="busy"
-                    @click="backToOnline"
-                  >
-                    {{ t("step2.backToOnline") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost danger"
-                    :disabled="busy"
-                    @click="clearImported"
-                  >
-                    {{ t("step2.clearImported") }}
-                  </button>
-                </div>
-              </section>
-
-              <section
-                v-if="signingSource !== 'imported' && !serviceAccountActive && !oauthConfigured"
-                class="compact-card"
-              >
-                <div class="compact-head">
-                  <div>
-                    <strong>{{ t("step2.notConfigured") }}</strong>
-                    <p>{{ t("step2.quickDesc") }}</p>
-                  </div>
-                  <span class="status-pill warn">{{ t("settings.oauth.unset") }}</span>
-                </div>
-                <div class="form-stack">
-                  <div class="form-field">
-                    <label for="quick-client-id">{{ t("settings.oauth.clientId") }}</label>
-                    <input
-                      id="quick-client-id"
-                      v-model="oauthClientId"
-                      :placeholder="t('settings.oauth.clientIdPlaceholder')"
-                    />
-                  </div>
-                  <div class="form-field">
-                    <label for="quick-redirect-uri">{{ t("settings.oauth.redirect") }}</label>
-                    <div class="input-with-btn">
-                      <input
-                        id="quick-redirect-uri"
-                        v-model="oauthRedirectUri"
-                        :placeholder="t('settings.oauth.redirectPlaceholder')"
-                      />
-                      <button type="button" class="secondary" @click="copyRedirect">
-                        {{ copiedRedirect ? t("settings.oauth.copied") : t("settings.oauth.copy") }}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-                <div class="module-actions">
-                  <button
-                    type="button"
-                    :disabled="busy || !oauthClientId.trim()"
-                    @click="saveAndOpenOauth"
-                  >
-                    {{ t("step2.quickSaveAndSignIn") }}
-                  </button>
-                  <button type="button" class="secondary" @click="openSettings('oauth')">
-                    {{ t("step2.goSettings") }}
-                  </button>
-                  <button type="button" class="ghost" @click="openConsole">
-                    {{ t("step2.openConsole") }}
-                  </button>
-                </div>
-                <details class="mini-details">
-                  <summary>{{ t("step2.whySummary") }}</summary>
-                  <p>{{ t("step2.oauthWhy") }}</p>
-                </details>
-              </section>
-
-              <section
-                v-else-if="signingSource !== 'imported' && !serviceAccountActive"
-                class="compact-card"
-              >
-                <div class="compact-head">
-                  <div>
-                    <strong>{{ t("settings.oauth") }}</strong>
-                    <p>{{ t("step2.quickDesc") }}</p>
-                  </div>
-                  <button
-                    type="button"
-                    class="secondary small-action"
-                    @click="openSettings('oauth')"
-                  >
-                    {{ t("nav.settings") }}
-                  </button>
-                </div>
-                <div class="signin-row">
-                  <button :disabled="busy || oauthWaiting" @click="openOauth">
-                    {{ t("step2.signIn") }}
-                  </button>
-                </div>
-                <div class="uri-box">
-                  <div class="uri-head">
-                    <span class="small muted">{{ t("settings.oauth.redirect") }}</span>
-                    <span class="status-pill" :class="oauthLoopback ? 'ok' : 'warn'">
-                      {{
-                        oauthLoopback
-                          ? t("settings.oauth.autoCallbackBadge")
-                          : t("settings.oauth.manualBadge")
-                      }}
-                    </span>
-                  </div>
-                  <div class="uri-value">
-                    <code>{{ oauthRedirectUri }}</code>
-                    <button type="button" class="ghost small-btn" @click="copyRedirect">
-                      {{ copiedRedirect ? t("settings.oauth.copied") : t("settings.oauth.copy") }}
-                    </button>
-                  </div>
-                </div>
-                <p class="small muted">{{ t("step2.redirectHint", { uri: oauthRedirectUri }) }}</p>
-                <div v-if="oauthWaiting" class="waiting">
-                  <span class="spinner" aria-hidden="true"></span>
-                  <div>
-                    <strong>{{ t("step2.waitingTitle") }}</strong>
-                    <p class="small muted">{{ t("step2.autoCallbackNote") }}</p>
-                  </div>
-                </div>
-                <details class="mini-details manual" :open="oauthAutoCallback === false">
-                  <summary>{{ t("step2.manualSummary") }}</summary>
-                  <p v-if="oauthAutoCallback === false" class="muted small">
-                    {{ t("step2.manualDesc") }}
-                  </p>
-                  <div class="row">
-                    <input v-model="oauthCode" :placeholder="t('step2.codePlaceholder')" />
-                    <button
-                      class="secondary"
-                      :disabled="busy || !oauthCode.trim()"
-                      @click="submitOauthCode"
-                    >
-                      {{ t("step2.confirmCode") }}
-                    </button>
-                  </div>
-                </details>
-              </section>
-
-              <section v-if="signingSource !== 'imported'" class="compact-card">
-                <div class="form-field">
-                  <label for="step2-app-id">{{ t("step2.appId") }}</label>
-                  <div class="row">
-                    <input
-                      id="step2-app-id"
-                      v-model="serviceAccountAppId"
-                      :placeholder="t('step2.appIdPlaceholder')"
-                    />
-                    <button
-                      type="button"
-                      class="secondary"
-                      :disabled="busy || !serviceAccountAppId.trim()"
-                      @click="saveAppId"
-                    >
-                      {{ appIdSaved ? t("step2.appIdSaved") : t("step2.appIdSave") }}
-                    </button>
-                  </div>
-                  <p class="small muted">{{ t("step2.appIdHint") }}</p>
-                  <p
-                    v-if="loggedIn && device && !serviceAccountAppId.trim()"
-                    class="alert warn"
-                  >
-                    {{ t("step2.appIdMissing") }}
-                  </p>
-                </div>
-                <div class="sub-row">
-                  <div>
-                    <strong>{{ t("step2.prepareTitle") }}</strong>
-                    <p>{{ t("step2.prepareHint") }}</p>
-                  </div>
-                  <button
-                    :disabled="busy || !loggedIn || !device || !serviceAccountAppId.trim()"
-                    @click="prepareSigning(false)"
-                  >
-                    {{ t("step2.prepare") }}
-                  </button>
-                </div>
-                <p v-if="signing" class="alert ok">
-                  {{ t("step2.prepareOk", { date: profileExpiryText }) }}
-                </p>
-              </section>
-
-              <div class="section-footer">
-                <button :disabled="!signing && signingSource !== 'imported'" @click="step = 3">
-                  {{ t("common.next") }}
-                </button>
-              </div>
-            </section>
-
-            <!-- 第 3 步：选择 HAP -->
-            <section v-if="step === 3" class="step-content">
-              <div class="section-head">
-                <div>
-                  <h2>{{ t("steps.pick") }}</h2>
-                  <p class="section-desc">{{ t("step3.desc") }}</p>
-                </div>
-              </div>
-              <div v-if="!hap" class="pick-box">
-                <svg viewBox="0 0 32 32" aria-hidden="true">
-                  <path d="M16 3.2 27.6 9 16 14.8 4.4 9Z" fill="#34d97a" />
-                  <path d="M4.4 9 16 14.8V29L4.4 23.2Z" fill="#22c55e" />
-                  <path d="M27.6 9 16 14.8V29l11.6-5.8Z" fill="#159447" />
-                  <path
-                    d="M16 3.2 27.6 9 16 14.8 4.4 9ZM4.4 9 16 14.8V29L4.4 23.2ZM27.6 9 16 14.8V29l11.6-5.8Z"
-                    fill="none"
-                    stroke="#07140c"
-                    stroke-width="1.6"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <strong>{{ t("step3.pickTitle") }}</strong>
-                <p>{{ t("step3.pickHint") }}</p>
-                <button class="secondary" :disabled="busy" @click="pickHap">
-                  {{ t("step3.pick") }}
-                </button>
-              </div>
-              <template v-else>
-                <div class="summary-list">
-                  <div class="summary-row">
-                    <span>{{ t("step3.bundle") }}</span>
-                    <span>{{ hap.bundleName }}</span>
-                  </div>
-                  <div class="summary-row">
-                    <span>{{ t("step3.version") }}</span>
-                    <span>{{ hap.versionName }}（{{ hap.versionCode }}）</span>
-                  </div>
-                  <div class="summary-row">
-                    <span>{{ t("step3.module") }}</span>
-                    <span>{{ hap.moduleName }}</span>
-                  </div>
-                  <div class="summary-row">
-                    <span>{{ t("step3.deviceTypes") }}</span>
-                    <span>{{ hap.deviceTypes.join(locale === "zh" ? "、" : ", ") }}</span>
-                  </div>
-                  <div class="summary-row">
-                    <span>{{ t("step3.size") }}</span>
-                    <span>{{ (hap.fileSize / 1024 / 1024).toFixed(2) }} MB</span>
-                  </div>
-                </div>
-                <div class="module-actions">
-                  <button type="button" class="secondary" :disabled="busy" @click="pickHap">
-                    {{ t("step3.repick") }}
-                  </button>
-                </div>
-              </template>
-              <div class="section-footer">
-                <button :disabled="!hap" @click="step = 4">{{ t("common.next") }}</button>
-              </div>
-            </section>
-
-            <!-- 第 4 步：签名安装 -->
-            <section v-if="step === 4" class="step-content">
-              <div class="section-head">
-                <div>
-                  <h2>{{ t("steps.install") }}</h2>
-                  <p v-if="device && hap" class="section-desc">
-                    {{
-                      t("step4.desc", {
-                        bundle: hap.bundleName,
-                        version: hap.versionName,
-                        device: device.model,
-                      })
-                    }}
-                  </p>
-                </div>
-              </div>
-              <div class="summary-list">
-                <div class="summary-row">
-                  <span>{{ t("step4.target") }}</span>
-                  <span>{{ device?.model ?? t("step4.noDevice") }}</span>
-                </div>
-                <div class="summary-row">
-                  <span>{{ t("step4.package") }}</span>
-                  <span>{{ hap ? `${hap.bundleName} · ${hap.versionName}` : t("step4.noHap") }}</span>
-                </div>
-                <div class="summary-row">
-                  <span>{{ t("step4.signMethod") }}</span>
-                  <span>
-                    {{
-                      signingSource === "imported"
-                        ? t("step4.signMethodImported")
-                        : t("step4.signMethodValue")
-                    }}
-                  </span>
-                </div>
-              </div>
               <div v-if="progress" class="progress">
                 <div class="bar" :style="{ width: progress.percent + '%' }"></div>
                 <span>{{ progress.message }}</span>
               </div>
               <p v-if="installMessage" class="alert ok">{{ installMessage }}</p>
-              <div v-if="busy" class="waiting">
-                <span class="spinner" aria-hidden="true"></span>
-                <span class="muted">{{ t("step4.install") }}…</span>
-              </div>
-              <div class="section-footer">
-                <button :disabled="busy || !device || !hap" @click="signAndInstall">
-                  {{ t("step4.install") }}
-                </button>
-              </div>
-            </section>
+              </section>
             </template>
 
+            <section v-else-if="view === 'apps'" class="step-content installer">
+              <h2>{{ ui("我的应用","My apps") }}</h2>
+              <p class="muted">{{ ui("只显示通过本机安装的记录。保留原安装包，连接原设备即可续签。","Keep the original file and reconnect the same device to renew local installations.") }}</p>
+              <p v-if="!installs.length">{{ ui("安装成功后，应用会显示在这里。","Installed apps will appear here.") }}</p>
+              <p v-if="installMessage" role="status" class="alert ok">{{ installMessage }}</p>
+              <div v-if="progress" role="status">{{ progress.message }}</div>
+              <div v-for="item in installs" :key="item.deviceId + item.file.bundleName" class="recent-app">
+                <strong>{{ item.file.bundleName }} · {{ item.file.versionName }}</strong>
+                <span class="small muted">{{ item.model }} · {{ ui("有效至 ","Valid until ") }}{{ new Date(item.expiresAt * 1000).toLocaleDateString(dateLocale) }}</span>
+                <span v-if="item.expiresAt * 1000 <= Date.now() + 3 * 86400000" class="alert warn">
+                  {{ item.expiresAt * 1000 <= Date.now() ? ui("已到期","Expired") : ui("即将到期","Expires soon") }}
+                </span>
+                <div class="install-actions">
+                  <button v-if="item.source === 'imported'" class="secondary" @click="openSettings('import')">{{ ui("更新本地签名","Update signing files") }}</button>
+                  <button v-else-if="item.deviceId !== currentId" class="secondary" @click="home">{{ ui("连接原设备","Connect device") }}</button>
+                  <button v-else-if="!authorized || item.source !== authMode || signingSource === 'imported'" class="secondary" @click="openSettings('oauth')">{{ ui("检查登录方式","Check account") }}</button>
+                  <button v-else :disabled="busy" @click="signAndInstall(true, item)">{{ ui("一键续签","Renew") }}</button>
+                  <button class="ghost" :disabled="busy" @click="remember(installs.filter(row => row !== item))">{{ ui("移除记录","Forget") }}</button>
+                </div>
+              </div>
+            </section>
             <template v-else>
               <div class="step-content settings-panel">
                 <div class="section-head">
@@ -1692,6 +1344,25 @@ onUnmounted(() => {
                   </section>
 
                   <section class="module" id="settings-import">
+                <div v-if="signingSource === 'imported'" class="module-actions">
+                  <button
+                    type="button"
+                    class="ghost"
+                    :disabled="busy"
+                    @click="backToOnline"
+                  >
+                    {{ t("step2.backToOnline") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ghost danger"
+                    :disabled="busy"
+                    @click="clearImported"
+                  >
+                    {{ t("step2.clearImported") }}
+                  </button>
+                </div>
+
                     <div class="module-head module-head-inline">
                       <div>
                         <h3>{{ t("settings.signingImport") }}</h3>
@@ -3996,4 +3667,25 @@ button.about-link:hover:not(:disabled) {
   gap: 12px;
 }
 
+.home-link { width: 100%; transition: none; }
+.sidebar button.home-link.ghost { background: transparent; color: var(--fg); }
+.sidebar button.home-link:not(.ghost) { background: var(--step-active-from); color: var(--step-active-fg); }
+.home-link + .home-link { margin-top: 6px; }
+.recent-app { display:grid; gap:12px; padding: 18px; border:1px solid var(--border); border-radius:16px; overflow-wrap:anywhere; }
+@media(max-width: 900px) {
+  .sidebar .flow-card { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .sidebar .home-link { width:auto; margin:0; }
+  .sidebar .account-summary { display:flex; align-items:center; flex-wrap:wrap; margin:0; }
+  .sidebar .account-summary .small:first-of-type { display:none; }
+  .installer .package-picker { padding: 16px; }
+}
+.account-summary, .installer .targets { display: grid; gap: 12px; }
+.account-summary { margin-top: 22px; padding: 0 4px; }
+.package-picker { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 14px;
+  border: 1.5px dashed var(--border); border-radius: 20px; padding: 34px 18px; overflow-wrap: anywhere; }
+.file-mark { background: var(--step-active-from); color: var(--step-active-fg); padding: 16px 10px;
+  font-weight: 750; border-radius: 12px 12px 18px 12px; font-size: 14px; letter-spacing: .05em; }
+.install-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.installer .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.installer .connection { margin-top: 0; }
 </style>

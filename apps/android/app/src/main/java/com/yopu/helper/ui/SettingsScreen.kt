@@ -790,32 +790,6 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = appId,
-                        onValueChange = { appId = it },
-                        label = { Text(strings.saAppIdLabel) },
-                        placeholder = { Text(strings.saAppIdPlaceholder) },
-                        singleLine = true,
-                        enabled = !accountBusy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            accountError = ""
-                            accountMessage = ""
-                            try {
-                                auth.saveAppId(appId)
-                                refreshAccountState()
-                                accountMessage = strings.configSaved
-                            } catch (e: Exception) {
-                                accountError = e.message ?: strings.configMissing
-                            }
-                        },
-                        enabled = !accountBusy && appId.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(strings.saveAppId, maxLines = 1)
-                    }
                 }
 
                 if (accountBusy) {

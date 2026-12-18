@@ -1,10 +1,10 @@
 # 桌面宿主端
 
-macOS 和 Windows 使用 Tauri 2、Vue 3 和 Rust。桌面端调用本机 `hdc` 连接设备，调用 `hap-sign-tool` 签名。配置要求见[构建指南](../../docs/build.md)，向导和离线材料切换见[使用说明](../../docs/usage.md)。
+macOS 和 Windows 使用 Tauri 2、Vue 3 和 Rust。默认使用内置 HDC 连接设备，在线申请的材料由内置 Rust 核心签名。导入旧版离线材料仍需外部签名工具。详见[构建指南](../../docs/build.md)和[使用说明](../../docs/usage.md)。
 
 ## OAuth / Service Account 配置
 
-开源发行版不内置任何维护者的 OAuth client_id 或服务账号密钥。可在 **设置 → 华为账号登录** 中配置，OAuth 也支持环境变量：
+仓库默认未配置平台授权。打包时可通过 `YOPU_OAUTH_CLIENT_ID` 注入获批的公开客户端 ID。自定义配置见[签名说明](../../docs/signing.md)。以下环境变量也可在本机运行时设置。
 
 ```bash
 export YOPU_OAUTH_CLIENT_ID="your-client-id"
@@ -32,12 +32,12 @@ Service Account 配置无需上述环境变量：在设置页切换认证方式�
 ## 项目结构
 
 ```
-src/                  Vue 3 前端（四步向导与设置）
+src/                  Vue 3 前端（安装、我的应用与设置）
 src-tauri/src/
   hdc.rs              设备发现 / UDID / 无线连接 / 安装（支持手动 hdc 路径）
   agc.rs              Service Account / OAuth + 官方 Connect API 接口层
   service_account.rs  PS256 Service Account JWT
-  sign.rs             hap-sign-tool 签名封装与本地材料导入
+  sign.rs             在线材料的内置签名与离线导入工具兼容
   hap.rs              HAP 包解析
   state.rs            会话状态、钥匙串存储、续期判断
   import_store.rs     本地导入材料的保存和切换

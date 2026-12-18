@@ -8,6 +8,7 @@
 
 | 组件 | 许可证 |
 | --- | --- |
+| [libusb](https://github.com/libusb/libusb)（libusb1-sys vendored，桌面 USB 连接） | LGPL-2.1 或更新版本，发布前核对上游 COPYING、对应源码及重新链接材料 |
 | tauri | Apache-2.0 OR MIT |
 | tauri-build | Apache-2.0 OR MIT |
 | tauri-plugin-dialog | Apache-2.0 OR MIT |
@@ -37,7 +38,7 @@
 | @vitejs/plugin-vue | MIT |
 | vue-tsc | MIT |
 
-## 移动端内置组件
+## 共享核心与移动端内置组件
 
 | 组件 | 位置 | 许可证 | 说明 |
 | --- | --- | --- | --- |
@@ -57,7 +58,7 @@
 | [hdc](https://gitee.com/openharmony/developtools_hdc) | 设备连接与安装 | Apache-2.0（OpenHarmony） |
 | [hap-sign-tool](https://gitee.com/openharmony/developtools_hapsigner) | HAP 签名 | Apache-2.0（OpenHarmony） |
 
-桌面端以子进程方式调用上述工具，不打包、不链接其二进制。HarmonyOS 与 Android 端均不分发官方 hdc 二进制，而是内置上述 MIT 改编的 Rust 传输库（分别以 NAPI / JNI 桥接）。
+桌面端仅在指定外部 hdc 或导入离线签名材料时调用相应工具，默认使用内置的 Rust 传输和签名核心。HarmonyOS 与 Android 端均不分发官方 hdc 二进制，而是内置上述 MIT 改编的 Rust 传输库（分别以 NAPI / JNI 桥接）。
 
 ## 平台 SDK
 

@@ -54,7 +54,6 @@ pub fn run() {
             commands::open_project_link,
             commands::exchange_oauth_code,
             commands::has_session,
-            commands::prepare_signing,
             commands::save_agc_app_id,
             commands::clear_imported_signing,
             commands::switch_to_online_source,
