@@ -83,6 +83,7 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     if (this.mainWindow !== null) {
       this.applySystemBarStyle(this.mainWindow);
+      this.readInsets(this.mainWindow);
     }
     hilog.info(DOMAIN, TAG, 'Ability onForeground');
   }
@@ -94,7 +95,9 @@ export default class EntryAbility extends UIAbility {
   private enterFullScreen(win: window.Window): void {
     if (deviceInfo.deviceType !== deviceInfo.DeviceTypes.TYPE_2IN1) {
       try {
-        win.setWindowLayoutFullScreen(true).catch((error: BusinessError) => {
+        win.setWindowLayoutFullScreen(true).then(() => {
+          this.readInsets(win);
+        }).catch((error: BusinessError) => {
           hilog.warn(DOMAIN, TAG, 'setWindowLayoutFullScreen failed: %{public}s', JSON.stringify(error));
         });
       } catch (error) {
@@ -117,6 +120,7 @@ export default class EntryAbility extends UIAbility {
       win.on('windowSizeChange', (size: window.Size) => {
         AppStorage.setOrCreate('windowWidthPx', size.width);
         AppStorage.setOrCreate('windowHeightPx', size.height);
+        this.readInsets(win);
       });
     } catch (error) {
       hilog.warn(DOMAIN, TAG, 'windowSizeChange failed: %{public}s', JSON.stringify(error));

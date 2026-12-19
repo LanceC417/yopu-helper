@@ -1,1 +1,36 @@
-{"color":[{"name":"start_window_background","value":"#0F1410"}]}
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#0F1410"
+    },
+    {
+      "name": "ui_primary",
+      "value": "#7FD3AA"
+    },
+    {
+      "name": "ui_primaryContainer",
+      "value": "#337FD3AA"
+    },
+    {
+      "name": "ui_error",
+      "value": "#D94838"
+    },
+    {
+      "name": "ui_errorContainer",
+      "value": "#33D94838"
+    },
+    {
+      "name": "ui_onErrorContainer",
+      "value": "#D94838"
+    },
+    {
+      "name": "ui_warn",
+      "value": "#DB6B42"
+    },
+    {
+      "name": "ui_onPrimary",
+      "value": "#062B1D"
+    }
+  ]
+}

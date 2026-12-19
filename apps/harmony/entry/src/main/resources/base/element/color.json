@@ -3,6 +3,34 @@
     {
       "name": "start_window_background",
       "value": "#F4F7F4"
+    },
+    {
+      "name": "ui_primary",
+      "value": "#2F7A57"
+    },
+    {
+      "name": "ui_primaryContainer",
+      "value": "#1A2F7A57"
+    },
+    {
+      "name": "ui_error",
+      "value": "#E84026"
+    },
+    {
+      "name": "ui_errorContainer",
+      "value": "#1AE84026"
+    },
+    {
+      "name": "ui_onErrorContainer",
+      "value": "#E84026"
+    },
+    {
+      "name": "ui_warn",
+      "value": "#ED6F21"
+    },
+    {
+      "name": "ui_onPrimary",
+      "value": "#FFFFFF"
     }
   ]
 }

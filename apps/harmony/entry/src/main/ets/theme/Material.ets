@@ -55,15 +55,14 @@ export function titleMaterial(): SystemUiMaterial | undefined {
   return controlMaterial();
 }
 
-export class SelectSurface implements AttributeModifier<SelectAttribute> {
-  private fallback: ResourceColor;
-
-  constructor(fallback: ResourceColor) {
-    this.fallback = fallback;
+/** 外观选择用原生 bindMenu 的弹出层材质，触发器本身不绘制胶囊。 */
+export function appearanceMenuMaterial(): SystemUiMaterial | undefined {
+  try {
+    if (immersiveSupported()) {
+      return new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+    }
+  } catch (err) {
+    // 不支持材质的设备保留原生菜单样式。
   }
-
-  applyNormalAttribute(instance: SelectAttribute): void {
-    instance.backgroundColor(this.fallback);
-    instance.menuSystemMaterial(panelMaterial());
-  }
+  return undefined;
 }

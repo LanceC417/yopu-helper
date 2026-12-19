@@ -13,6 +13,9 @@ export interface AppStrings {
   accountStatusValue: string;
   accountStatusLoggedIn: string;
   accountStatusLoggedOut: string;
+  homeHuaweiId: string;
+  homeHuaweiSetupHint: string;
+  homeHuaweiGoSetup: string;
   accountSetupHint: string;
   oauthClientIdLabel: string;
   oauthClientIdPlaceholder: string;
@@ -181,6 +184,9 @@ const ZH: AppStrings = {
   accountStatusValue: '已登录',
   accountStatusLoggedIn: '已登录华为账号',
   accountStatusLoggedOut: '未登录华为账号',
+  homeHuaweiId: '华为账号',
+  homeHuaweiSetupHint: '此版本尚未配置华为登录。可在设置中配置已获授权的客户端，或使用已有签名材料。',
+  homeHuaweiGoSetup: '去配置',
   accountSetupHint: '仅开发者需要配置已获授权的华为登录客户端。',
   oauthClientIdLabel: 'client_id',
   oauthClientIdPlaceholder: '华为 OAuth 应用 client_id',
@@ -256,7 +262,7 @@ const ZH: AppStrings = {
   themeDark: '深色',
   language: '语言',
   languageSystem: '跟随系统',
-  languageZh: '中文',
+  languageZh: '简体中文',
   languageEn: 'English',
   accountSection: '账号与内置 hdc',
   about: '关于',
@@ -349,6 +355,9 @@ const EN: AppStrings = {
   accountStatusValue: 'Signed in',
   accountStatusLoggedIn: 'Signed in to Huawei',
   accountStatusLoggedOut: 'Not signed in',
+  homeHuaweiId: 'Huawei ID',
+  homeHuaweiSetupHint: 'Huawei sign-in is not configured. Set up an approved client or use existing signing materials in Settings.',
+  homeHuaweiGoSetup: 'Go to setup',
   accountSetupHint: 'For developers with an approved Huawei sign-in client.',
   oauthClientIdLabel: 'client_id',
   oauthClientIdPlaceholder: 'Huawei OAuth app client_id',
@@ -424,7 +433,7 @@ const EN: AppStrings = {
   themeDark: 'Dark',
   language: 'Language',
   languageSystem: 'System',
-  languageZh: '中文',
+  languageZh: '简体中文',
   languageEn: 'English',
   accountSection: 'Account & built-in hdc',
   about: 'About',

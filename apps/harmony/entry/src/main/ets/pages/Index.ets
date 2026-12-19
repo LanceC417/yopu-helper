@@ -1,6 +1,6 @@
 import { bundleManager, common, ConfigurationConstant } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { LengthMetrics, uiMaterial } from '@kit.ArkUI';
+import { uiMaterial } from '@kit.ArkUI';
 import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { HapCopyStage, HapInfo, pickHap } from '../hap/HapStore';
@@ -14,16 +14,21 @@ import {
 } from '../utils/PageGuards';
 import { AppStrings, formatString, getStrings } from '../i18n/AppStrings';
 import { Palette, LIGHT_PALETTE, DARK_PALETTE } from '../theme/Palette';
-import { controlMaterial, immersiveSupported, SelectSurface, titleMaterial } from '../theme/Material';
+import { appearanceMenuMaterial, controlMaterial, immersiveSupported, titleMaterial } from '../theme/Material';
 
 const SPLASH_HOLD_MS: number = 1000;
 const SPLASH_FADE_MS: number = 200;
 const SPLASH_ICON_PX: number = 256;
-const HEADER_ROW_HEIGHT: number = 64;
+const HEADER_ROW_HEIGHT: number = 56;
 const GITHUB_URL: string = 'https://github.com/LanceC417/yopu-helper';
 const DONATE_URL: string = 'https://github.com/sponsors/LanceC417';
 const THEME_MODES: string[] = ['system', 'light', 'dark'];
 const LANGUAGE_MODES: string[] = ['system', 'zh', 'en'];
+
+interface AppearanceMenuOption {
+  value: string;
+  label: string;
+}
 
 interface LinkRowParams {
   label: string;
@@ -75,6 +80,8 @@ function sleep(ms: number): Promise<void> {
 struct Index {
   @StorageLink('safeTop') safeTop: number = 0;
   @StorageLink('safeBottom') safeBottom: number = 0;
+  @StorageLink('safeLeft') safeLeft: number = 0;
+  @StorageLink('safeRight') safeRight: number = 0;
   @StorageLink('windowHeightPx') windowHeightPx: number = 0;
   @StorageLink('systemDark') systemDark: boolean = false;
   @State address: string = '';
@@ -627,12 +634,20 @@ struct Index {
     this.persist('locale_mode', mode);
   }
 
-  private themeIndex(): number {
-    return Math.max(0, THEME_MODES.indexOf(this.themeMode));
-  }
-
-  private languageIndex(): number {
-    return Math.max(0, LANGUAGE_MODES.indexOf(this.localeMode));
+  private appearanceMenuOptions(isTheme: boolean): AppearanceMenuOption[] {
+    const labels: AppStrings = this.strings();
+    if (isTheme) {
+      return [
+        { value: THEME_MODES[0], label: labels.themeSystem },
+        { value: THEME_MODES[1], label: labels.themeLight },
+        { value: THEME_MODES[2], label: labels.themeDark },
+      ];
+    }
+    return [
+      { value: LANGUAGE_MODES[0], label: labels.languageSystem },
+      { value: LANGUAGE_MODES[1], label: labels.languageZh },
+      { value: LANGUAGE_MODES[2], label: labels.languageEn },
+    ];
   }
 
   private languageLabel(): string {
@@ -667,6 +682,19 @@ struct Index {
 
   private headerHeight(): number {
     return this.safeTop + HEADER_ROW_HEIGHT;
+  }
+
+  // STACK 标题覆盖真实滚动视口；状态栏让位只算在标题和滚动内容的首项内。
+  private pageTopInset(): number {
+    return this.headerHeight() + 8;
+  }
+
+  private titleOptions(): NavigationTitleOptions {
+    return {
+      barStyle: BarStyle.STACK,
+      systemMaterial: titleMaterial(),
+      scrollEffectOptions: { scrollEffectType: ScrollEffectType.GRADUAL_BLUR },
+    };
   }
 
   private bottomInset(): number {
@@ -1690,6 +1718,8 @@ struct Index {
     .justifyContent(FlexAlign.Center)
     .backgroundColor(this.pillFallback())
     .systemMaterial(controlMaterial())
+    .focusable(true)
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .accessibilityText(label)
     .onClick(action)
   }
@@ -1703,6 +1733,9 @@ struct Index {
       NavDestination() {
         this.SettingsPage()
       }
+      .title({ builder: this.SettingsHeader, height: this.headerHeight() }, this.titleOptions())
+      .hideBackButton(true)
+      .backgroundColor(this.palette().bg)
       .onHidden(() => {
         this.activeTab = 0;
         // 离开设置时释放尚未导入的选材副本；正在导入的会话由导入完成/失败路径释放。
@@ -1719,57 +1752,57 @@ struct Index {
     }
   }
 
-  @Builder
-  Header() {
+  @LocalBuilder
+  HomeHeader() {
     Row({ space: 12 }) {
-      if (this.activeTab === 0) {
-        Image($r('app.media.logo'))
-          .width(44)
-          .height(44)
-          .objectFit(ImageFit.Contain)
-        Column({ space: 2 }) {
-          Text(this.strings().appName)
-            .fontSize(20)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette().fg)
-            .maxLines(1)
-          Text(this.strings().appSubtitle)
-            .fontSize(12)
-            .fontColor(this.palette().muted)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        this.IconAction($r('sys.symbol.gearshape_fill'), this.strings().settings, () => {
-          this.goSettings();
-        })
-      } else {
-        Row({ space: 10 }) {
-          this.IconAction($r('sys.symbol.chevron_left'), this.strings().back, () => {
-            this.goMain();
-          })
-          Column({ space: 2 }) {
-            Text(this.strings().settingsTitle)
-              .fontSize(26)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.palette().fg)
-              .maxLines(1)
-            Text(this.strings().appName)
-              .fontSize(12)
-              .fontColor(this.palette().muted)
-              .maxLines(1)
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-        }
-        .layoutWeight(1)
-        .alignItems(VerticalAlign.Center)
+      Image($r('app.media.logo'))
+        .width(44)
+        .height(44)
+        .objectFit(ImageFit.Contain)
+      Column({ space: 2 }) {
+        Text(this.strings().appName)
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.palette().fg)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.strings().appSubtitle)
+          .fontSize(12)
+          .fontColor(this.palette().muted)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      this.IconAction($r('sys.symbol.gearshape_fill'), this.strings().settings, () => {
+        this.goSettings();
+      })
     }
     .width('100%')
     .height(this.headerHeight())
-    .padding({ left: 20, right: 20, top: this.safeTop })
+    .padding({ left: 20 + this.safeLeft, right: 20 + this.safeRight, top: this.safeTop })
+    .alignItems(VerticalAlign.Center)
+  }
+
+  // 设置标题固定绑定目标栈，不再切换根 Navigation 的标题；
+  // 目标页转场时始终有自己的原生返回触点和滚动渐进模糊。
+  @LocalBuilder
+  SettingsHeader() {
+    Row({ space: 12 }) {
+      this.IconAction($r('sys.symbol.chevron_left'), this.strings().back, () => {
+        this.goMain();
+      })
+      Text(this.strings().settingsTitle)
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.palette().fg)
+        .layoutWeight(1)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height(this.headerHeight())
+    .padding({ left: 20 + this.safeLeft, right: 20 + this.safeRight, top: this.safeTop })
     .alignItems(VerticalAlign.Center)
   }
 
@@ -1834,6 +1867,122 @@ struct Index {
   }
 
   @Builder
+  HomeAccountCard() {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        SymbolGlyph(this.accountSignedIn() ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
+          .fontSize(18)
+          .fontColor([this.palette().primary])
+        Text(this.strings().homeHuaweiId)
+          .fontSize(17)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().fg)
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      if (this.accountSignedIn()) {
+        Text(this.signingStatusText())
+          .fontSize(13)
+          .fontColor(this.palette().primary)
+          .width('100%')
+      } else if (this.waitingLogin) {
+        Text(this.strings().signingInWaiting).fontSize(13).fontColor(this.palette().muted).width('100%')
+        Button(this.strings().cancel)
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .borderRadius(14)
+          .onClick(() => { this.cancelHuaweiLogin(); })
+      } else if (this.loginMode === 'manual') {
+        Text(this.strings().manualCodeHint).fontSize(13).fontColor(this.palette().muted).width('100%')
+        TextInput({ placeholder: this.strings().manualCodePlaceholder, text: this.manualCode })
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .onChange((value: string) => { this.manualCode = value; })
+        Button(this.strings().confirmLogin)
+          .enabled(!this.busy && !this.accountBusy && this.manualCode.trim() !== '')
+          .width('100%')
+          .height(46)
+          .backgroundColor(this.palette().primary)
+          .fontColor(this.palette().onPrimary)
+          .borderRadius(14)
+          .onClick(() => { this.submitManualCode(); })
+        Button(this.strings().cancel)
+          .enabled(!this.busy && !this.accountBusy)
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .borderRadius(14)
+          .onClick(() => { this.cancelHuaweiLogin(); })
+      } else {
+        Text(this.strings().accountStatusLoggedOut)
+          .fontSize(13)
+          .fontColor(this.palette().muted)
+          .width('100%')
+        if (this.authMode !== AUTH_MODE_SERVICE_ACCOUNT && this.huaweiLoginAvailable) {
+          Button(this.strings().signInHuawei)
+            .enabled(!this.busy && !this.accountBusy)
+            .width('100%')
+            .height(46)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().onPrimary)
+            .backgroundColor(this.palette().primary)
+            .borderRadius(14)
+            .onClick(() => { this.startHuaweiLogin(); })
+        } else {
+          Text(this.authMode === AUTH_MODE_SERVICE_ACCOUNT ?
+            (this.saConfigured ? this.strings().saStatusConfigured : this.strings().saStatusNotConfigured) :
+            this.strings().homeHuaweiSetupHint)
+            .fontSize(12.5)
+            .fontColor(this.palette().muted)
+            .lineHeight(18)
+            .width('100%')
+          Button(this.strings().homeHuaweiGoSetup)
+            .enabled(!this.busy && !this.accountBusy)
+            .width('100%')
+            .height(46)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.palette().onPrimary)
+            .backgroundColor(this.palette().primary)
+            .borderRadius(14)
+            .onClick(() => { this.goSettings(); })
+        }
+      }
+
+      if (!this.accountSignedIn() && this.accountError !== '') {
+        Text(this.accountError)
+          .fontSize(12.5)
+          .fontColor(this.palette().onErrorContainer)
+          .width('100%')
+          .padding(12)
+          .backgroundColor(this.palette().errorContainer)
+          .borderRadius(12)
+        Button(this.strings().homeHuaweiGoSetup)
+          .enabled(!this.busy && !this.accountBusy)
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .borderRadius(14)
+          .onClick(() => { this.goSettings(); })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .padding(16)
+    .backgroundColor(this.palette().surface)
+    .borderRadius(20)
+  }
+
+  @Builder
   MainPage() {
     // 无真实远端列表可刷新：移除 Refresh，下拉不再做假等待；滚动位置由 mainScroller 保持。
     Scroll(this.mainScroller) {
@@ -1841,81 +1990,83 @@ struct Index {
           if (!this.storageReady) {
             this.StorageGateBanner()
           }
-          Column() {
-
-            if (!this.transportAvailable()) {
-              Column({ space: 6 }) {
-                Row({ space: 8 }) {
-                  SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
-                    .fontSize(18)
-                    .fontColor([this.palette().onErrorContainer])
-                  Text(this.strings().hdcUnavailableTitle)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().onErrorContainer)
-                    .layoutWeight(1)
-                }
-                .width('100%')
-                Text(this.transportReason() !== '' ? this.transportReason() : this.strings().hdcUnavailableBody)
-                  .fontSize(12)
-                  .fontColor(this.palette().onErrorContainer)
-                  .lineHeight(18)
+          if (!this.transportAvailable() || this.renewalStatus === 'due' || this.renewalStatus === 'expired' ||
+            this.error !== '') {
+            Column() {
+              if (!this.transportAvailable()) {
+                Column({ space: 6 }) {
+                  Row({ space: 8 }) {
+                    SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+                      .fontSize(18)
+                      .fontColor([this.palette().onErrorContainer])
+                    Text(this.strings().hdcUnavailableTitle)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().onErrorContainer)
+                      .layoutWeight(1)
+                  }
                   .width('100%')
-              }
-              .alignItems(HorizontalAlign.Start)
-              .width('100%')
-              .padding(14)
-              .backgroundColor(this.palette().errorContainer)
-              .borderRadius(18)
-              .margin({ bottom: 12 })
-            }
-            if (this.renewalStatus === 'due' || this.renewalStatus === 'expired') {
-              Column({ space: 8 }) {
-                Text(this.renewalStatus === 'expired' ? this.strings().renewalExpired :
-                  formatString(this.strings().renewalDue, [`${this.renewalDays}`]))
-                  .fontSize(13.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().onErrorContainer)
-                  .lineHeight(19)
-                  .width('100%')
-                if (this.renewalSource === 'imported') {
-                  Text(this.strings().renewalHintImported)
+                  Text(this.transportReason() !== '' ? this.transportReason() : this.strings().hdcUnavailableBody)
                     .fontSize(12)
                     .fontColor(this.palette().onErrorContainer)
                     .lineHeight(18)
                     .width('100%')
-                  Button(this.strings().renewGoSettings)
-                    .height(38)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().onErrorContainer)
-                    .backgroundColor(this.palette().surface)
-                    .borderRadius(12)
-                    .onClick(() => {
-                      this.goSettings();
-                  })
                 }
-              }
-              .alignItems(HorizontalAlign.Start)
-              .width('100%')
-              .padding(14)
-              .backgroundColor(this.palette().errorContainer)
-              .borderRadius(18)
-              .margin({ bottom: 12 })
-            }
-            if (this.error !== '') {
-              Text(this.error)
-                .fontSize(13)
-                .fontColor(this.palette().onErrorContainer)
+                .alignItems(HorizontalAlign.Start)
                 .width('100%')
                 .padding(14)
                 .backgroundColor(this.palette().errorContainer)
                 .borderRadius(18)
                 .margin({ bottom: 12 })
+              }
+              if (this.renewalStatus === 'due' || this.renewalStatus === 'expired') {
+                Column({ space: 8 }) {
+                  Text(this.renewalStatus === 'expired' ? this.strings().renewalExpired :
+                    formatString(this.strings().renewalDue, [`${this.renewalDays}`]))
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().onErrorContainer)
+                    .lineHeight(19)
+                    .width('100%')
+                  if (this.renewalSource === 'imported') {
+                    Text(this.strings().renewalHintImported)
+                      .fontSize(12)
+                      .fontColor(this.palette().onErrorContainer)
+                      .lineHeight(18)
+                      .width('100%')
+                    Button(this.strings().renewGoSettings)
+                      .height(38)
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().onErrorContainer)
+                      .backgroundColor(this.palette().surface)
+                      .borderRadius(12)
+                      .onClick(() => {
+                        this.goSettings();
+                    })
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .padding(14)
+                .backgroundColor(this.palette().errorContainer)
+                .borderRadius(18)
+                .margin({ bottom: 12 })
+              }
+              if (this.error !== '') {
+                Text(this.error)
+                  .fontSize(13)
+                  .fontColor(this.palette().onErrorContainer)
+                  .width('100%')
+                  .padding(14)
+                  .backgroundColor(this.palette().errorContainer)
+                  .borderRadius(18)
+                  .margin({ bottom: 12 })
+              }
             }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
           }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
           Column() {
             Column({ space: 12 }) {
               Row({ space: 10 }) {
@@ -1987,42 +2138,8 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
 
 
-          if (this.storageReady && !this.accountSignedIn()) {
-            Column({ space: 10 }) {
-              if (this.waitingLogin) {
-                Text(this.strings().signingInWaiting)
-                  .fontColor(this.palette().muted)
-                Button(this.strings().cancel).onClick(() => { this.cancelHuaweiLogin(); })
-              } else if (this.loginMode === 'manual') {
-                Text(this.strings().manualCodeHint).fontColor(this.palette().muted)
-                TextInput({ placeholder: this.strings().manualCodePlaceholder, text: this.manualCode })
-                  .onChange((v: string) => { this.manualCode = v; })
-                Button(this.strings().confirmLogin)
-                  .enabled(!this.accountBusy && this.manualCode.trim() !== '')
-                  .onClick(() => { this.submitManualCode(); })
-                Button(this.strings().cancel).enabled(!this.accountBusy).onClick(() => { this.cancelHuaweiLogin(); })
-              } else if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT || !this.huaweiLoginAvailable) {
-                Text(this.authMode === AUTH_MODE_SERVICE_ACCOUNT ? this.strings().saStatusNotConfigured :
-                  (this.locale === 'en' ? 'Huawei sign-in is unavailable in this build. Use existing signing files in Settings.' :
-                    '此版本尚未配置华为登录。可在设置中使用已有签名。'))
-                  .fontColor(this.palette().muted)
-                Button(this.locale === 'en' ? 'Settings' : '设置').onClick(() => { this.goSettings(); })
-              } else {
-                Text(this.strings().signingNeedLogin).fontColor(this.palette().muted)
-                Button(this.strings().signInHuawei)
-                  .enabled(!this.busy && !this.accountBusy)
-                  .width('100%').height(46)
-                  .backgroundColor(this.palette().primary).fontColor(this.palette().onPrimary)
-                  .onClick(() => { this.startHuaweiLogin(); })
-              }
-              if (this.accountError !== '') {
-                Text(this.accountError).fontColor(this.palette().onErrorContainer)
-                  .padding(12).backgroundColor(this.palette().errorContainer).borderRadius(12)
-                Button(this.locale === 'en' ? 'Settings' : '设置').onClick(() => { this.goSettings(); })
-              }
-            }.width('100%')
-          } else if (this.storageReady) {
-            Text(this.signingStatusText()).fontSize(14).fontColor(this.palette().muted).width('100%')
+          if (this.storageReady) {
+            this.HomeAccountCard()
           }
 
           Column() {
@@ -2255,17 +2372,75 @@ struct Index {
         }
         .width('100%')
         .padding({
-          left: 20,
-          right: 20,
-          top: this.headerHeight() + 8,
+          left: 20 + this.safeLeft,
+          right: 20 + this.safeRight,
+          top: this.pageTopInset(),
           bottom: this.bottomInset(),
         })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      .clipContent(ContentClipMode.BOUNDARY)
       .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  AppearanceMenu(isTheme: boolean) {
+    Menu() {
+      ForEach(this.appearanceMenuOptions(isTheme), (option: AppearanceMenuOption) => {
+        MenuItem({ content: option.label })
+          .selected(option.value === (isTheme ? this.themeMode : this.localeMode))
+          .selectIcon(true)
+          .onClick(() => {
+            if (isTheme) {
+              this.setThemeMode(option.value);
+            } else {
+              this.setLocaleMode(option.value);
+            }
+          })
+      }, (option: AppearanceMenuOption) => option.value)
+    }
+  }
+
+  // Use a plain Row trigger, not Select: the native Select retains a visible capsule on some devices.
+  @Builder
+  AppearanceChoice(isTheme: boolean) {
+    Row() {
+      Text(isTheme ? this.strings().theme : this.strings().language)
+        .fontSize(15)
+        .fontColor(this.palette().fg)
+        .layoutWeight(1)
+      Row({ space: 6 }) {
+        Text(isTheme ? this.themeLabel() : this.languageLabel())
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().primary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        SymbolGlyph($r('sys.symbol.arrowtriangle_down_fill'))
+          .fontSize(8)
+          .fontColor([this.palette().primary])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+      }
+      .height(44)
+      .padding({ left: 8, right: 8 })
+      .bindMenu(() => { this.AppearanceMenu(isTheme); }, {
+        placement: Placement.BottomRight,
+        systemMaterial: appearanceMenuMaterial(),
+      })
+      .focusable(true)
+      .accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(isTheme ? this.strings().theme + ': ' + this.themeLabel() :
+        this.strings().language + ': ' + this.languageLabel())
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 8 })
+    .alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -2290,73 +2465,6 @@ struct Index {
               .backgroundColor(this.palette().primaryContainer)
               .borderRadius(14)
           }
-          Column() {
-            this.SectionTitle({ title: this.strings().appearance })
-            Column() {
-              Row() {
-                Text(this.strings().theme)
-                  .fontSize(15)
-                  .fontColor(this.palette().fg)
-                  .layoutWeight(1)
-                Select([
-                  { value: this.strings().themeSystem },
-                  { value: this.strings().themeLight },
-                  { value: this.strings().themeDark },
-                ])
-                  .selected(this.themeIndex())
-                  .value(this.themeLabel())
-                  .font({ size: 14 })
-                  .fontColor(this.palette().muted)
-                  .height(40)
-                  .attributeModifier(new SelectSurface(this.palette().surface2))
-                  .onSelect((index: number) => {
-                    if (index >= 0 && index < THEME_MODES.length) {
-                      this.setThemeMode(THEME_MODES[index]);
-                    }
-                  })
-              }
-              .width('100%')
-              .height(60)
-              .padding({ left: 16, right: 10 })
-              .alignItems(VerticalAlign.Center)
-              Divider()
-                .color(this.palette().lineSoft)
-                .margin({ left: 16, right: 16 })
-              Row() {
-                Text(this.strings().language)
-                  .fontSize(15)
-                  .fontColor(this.palette().fg)
-                  .layoutWeight(1)
-                Select([
-                  { value: this.strings().languageSystem },
-                  { value: this.strings().languageZh },
-                  { value: this.strings().languageEn },
-                ])
-                  .selected(this.languageIndex())
-                  .value(this.languageLabel())
-                  .font({ size: 14 })
-                  .fontColor(this.palette().muted)
-                  .height(40)
-                  .attributeModifier(new SelectSurface(this.palette().surface2))
-                  .onSelect((index: number) => {
-                    if (index >= 0 && index < LANGUAGE_MODES.length) {
-                      this.setLocaleMode(LANGUAGE_MODES[index]);
-                    }
-                  })
-              }
-              .width('100%')
-              .height(60)
-              .padding({ left: 16, right: 10 })
-              .alignItems(VerticalAlign.Center)
-            }
-            .width('100%')
-            .padding({ top: 4, bottom: 4 })
-            .backgroundColor(this.palette().surface)
-            .borderRadius(20)
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
           Column() {
             this.SectionTitle({ title: this.strings().accountSection })
             Column({ space: 12 }) {
@@ -2768,6 +2876,23 @@ struct Index {
           .alignItems(HorizontalAlign.Start)
 
           Column() {
+            this.SectionTitle({ title: this.strings().appearance })
+            Column() {
+              this.AppearanceChoice(true)
+              Divider()
+                .color(this.palette().lineSoft)
+                .margin({ left: 16, right: 16 })
+              this.AppearanceChoice(false)
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+            .backgroundColor(this.palette().surface)
+            .borderRadius(20)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
             this.SectionTitle({ title: this.strings().importSigningTitle })
             Column({ space: 12 }) {
               Text(this.strings().importSigningHint)
@@ -3015,16 +3140,18 @@ struct Index {
         }
         .width('100%')
         .padding({
-          left: 20,
-          right: 20,
-          top: this.headerHeight() + 8,
+          left: 20 + this.safeLeft,
+          right: 20 + this.safeRight,
+          top: this.pageTopInset(),
           bottom: this.bottomInset(),
         })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
       .height('100%')
+      .align(Alignment.Top)
       .scrollBar(BarState.Off)
+      .clipContent(ContentClipMode.BOUNDARY)
       .edgeEffect(EdgeEffect.Spring)
   }
 
@@ -3083,28 +3210,19 @@ struct Index {
     Stack() {
       if (this.splashLeaving || !this.splashVisible) {
         // 统一导航：NavPathStack 承载 main/settings，原生返回由 Navigation 消费；
-        // 标题栏沉浸材质：支持时用 controlMaterial()，否则回退实色 surface2；
+        // 标题栏使用沉浸材质和滚动渐进模糊。
         // 安全区：Navigation 忽略上下 SYSTEM 边，内容经 headerHeight()/bottomInset() 单次消费。
         Navigation(this.navPathStack) {
           this.Body()
         }
-        .title({ builder: this.Header, height: this.headerHeight() }, {
-          barStyle: BarStyle.STACK,
-          backgroundColor: immersiveSupported() ? Color.Transparent : this.palette().surface2,
-          systemMaterial: titleMaterial(),
-          scrollEffectOptions: {
-            scrollEffectType: ScrollEffectType.GRADUAL_BLUR,
-            blurEffectiveStartOffset: LengthMetrics.vp(0),
-            blurEffectiveEndOffset: LengthMetrics.vp(96),
-          },
-        })
+        .title({ builder: this.HomeHeader, height: this.headerHeight() }, this.titleOptions())
         .titleMode(NavigationTitleMode.Mini)
         .hideBackButton(true)
         .hideToolBar(true)
         .mode(NavigationMode.Stack)
-        .width('100%')
-        .height('100%')
-        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
+        .width(LayoutPolicy.matchParent)
+        .height(LayoutPolicy.matchParent)
+        .ignoreLayoutSafeArea()
         .backgroundColor(this.palette().bg)
         .navDestination(this.PageMap)
       }
