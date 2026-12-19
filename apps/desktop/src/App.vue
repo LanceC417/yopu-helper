@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { scheduleDesktopSplash } from "./startup";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -40,11 +41,9 @@ function writeStored(key: string, value: string) {
   }
 }
 
-const SPLASH_HOLD_MS = 1000;
-const SPLASH_FADE_MS = 280;
 const splashVisible = ref(true);
 const splashLeaving = ref(false);
-let splashHideTimer: number | undefined;
+let cancelSplash: (() => void) | undefined;
 
 const view = ref<View>("main");
 const stageRef = ref<HTMLElement | null>(null);
@@ -731,65 +730,58 @@ async function signAndInstall(renew = false, previous?: RecentInstall) {
 const unlisteners: Array<() => void> = [];
 
 onMounted(async () => {
-  const splashStart = Date.now();
-  try {
-    unlisteners.push(
-      await listen<ProgressEvent>("install-progress", (event) => {
-        progress.value = event.payload;
-      }),
-    );
-    unlisteners.push(
-      await listen<OAuthLoginEvent>("oauth-login-result", (event) => {
-        oauthWaiting.value = false;
-        if (event.payload.ok) {
-          loggedIn.value = true;
-          error.value = "";
-        } else {
-          error.value = event.payload.error || t("errors.oauthFailed");
-        }
-      }),
-    );
-
-    mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
-    mediaQuery?.addEventListener("change", onSystemThemeChange);
-    window.addEventListener("languagechange", onSystemLanguageChange);
-    window.addEventListener("focus", onWindowFocus);
-    devicePollTimer = window.setInterval(pollDevices, 4000);
-    await loadOauthConfig();
-    await loadServiceAccount();
-    await loadHdcConfig();
-    loggedIn.value = (await run(() => api.hasSession())) ?? false;
-    renewal.value = await run(() => api.checkRenewal());
-    // 无可靠实名来源则标未知：后端未返回 verified 时按未知处理，不回退为未实名。
-    if (renewal.value && renewal.value.verified === undefined) {
-      renewal.value.verified = null;
-    }
-    if (renewal.value?.source === "imported" && !signing.value) {
-      signing.value = {
-        certPath: "",
-        profilePath: "",
-        profileExpiresAt: renewal.value.profileExpiresAt ?? 0,
-        verified: false,
-        source: "imported",
-      };
-    }
-    await refreshSavedImported();
-    await refreshDevices({ silent: true });
-    unlisteners.push(await getCurrentWindow().onDragDropEvent(({ payload }) => {
-      if (payload.type !== "drop" || busy.value || view.value !== "main") return;
-      void loadPackage(payload.paths.length === 1 ? payload.paths[0] : "");
-    }));
-  } finally {
-    // 启动页至少停留 1 秒，且不可跳过；首屏数据加载完成后再淡出。
-    const remaining = Math.max(0, SPLASH_HOLD_MS - (Date.now() - splashStart));
-    if (remaining > 0) {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, remaining));
-    }
+  // The opening animation does not wait for device or account initialization.
+  cancelSplash = scheduleDesktopSplash(window, () => {
     splashLeaving.value = true;
-    splashHideTimer = window.setTimeout(() => {
-      splashVisible.value = false;
-    }, SPLASH_FADE_MS);
+  }, () => {
+    splashVisible.value = false;
+  });
+  unlisteners.push(
+    await listen<ProgressEvent>("install-progress", (event) => {
+      progress.value = event.payload;
+    }),
+  );
+  unlisteners.push(
+    await listen<OAuthLoginEvent>("oauth-login-result", (event) => {
+      oauthWaiting.value = false;
+      if (event.payload.ok) {
+        loggedIn.value = true;
+        error.value = "";
+      } else {
+        error.value = event.payload.error || t("errors.oauthFailed");
+      }
+    }),
+  );
+
+  mediaQuery = window.matchMedia?.("(prefers-color-scheme: dark)") ?? null;
+  mediaQuery?.addEventListener("change", onSystemThemeChange);
+  window.addEventListener("languagechange", onSystemLanguageChange);
+  window.addEventListener("focus", onWindowFocus);
+  devicePollTimer = window.setInterval(pollDevices, 4000);
+  await loadOauthConfig();
+  await loadServiceAccount();
+  await loadHdcConfig();
+  loggedIn.value = (await run(() => api.hasSession())) ?? false;
+  renewal.value = await run(() => api.checkRenewal());
+  // 无可靠实名来源则标未知：后端未返回 verified 时按未知处理，不回退为未实名。
+  if (renewal.value && renewal.value.verified === undefined) {
+    renewal.value.verified = null;
   }
+  if (renewal.value?.source === "imported" && !signing.value) {
+    signing.value = {
+      certPath: "",
+      profilePath: "",
+      profileExpiresAt: renewal.value.profileExpiresAt ?? 0,
+      verified: false,
+      source: "imported",
+    };
+  }
+  await refreshSavedImported();
+  await refreshDevices({ silent: true });
+  unlisteners.push(await getCurrentWindow().onDragDropEvent(({ payload }) => {
+    if (payload.type !== "drop" || busy.value || view.value !== "main") return;
+    void loadPackage(payload.paths.length === 1 ? payload.paths[0] : "");
+  }));
 });
 
 onUnmounted(() => {
@@ -798,7 +790,7 @@ onUnmounted(() => {
   window.removeEventListener("focus", onWindowFocus);
   if (devicePollTimer) window.clearInterval(devicePollTimer);
   if (savedTimer) window.clearTimeout(savedTimer);
-  if (splashHideTimer) window.clearTimeout(splashHideTimer);
+  cancelSplash?.();
   for (const unlisten of unlisteners) unlisten();
 });
 </script>
