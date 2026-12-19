@@ -7,6 +7,20 @@ import org.junit.Test
 
 class HelperViewModelTest {
     @Test
+    fun connectionChangeClearsStaleInstallPhaseAndLabelsNeverContainDetails() {
+        val vm = HelperViewModel()
+        vm.installationStageState.value = InstallationStage.FAILED
+        vm.confirmDevice("A", DeviceInfo("A", "A"))
+        assertTrue(vm.installationStageState.value == InstallationStage.IDLE)
+        vm.installationStageState.value = InstallationStage.SUCCEEDED
+        vm.clearTarget()
+        assertTrue(vm.installationStageState.value == InstallationStage.IDLE)
+        assertTrue(InstallationStage.fromEvent("installing") == InstallationStage.INSTALLING)
+        assertTrue(InstallationStage.fromEvent("installed") == InstallationStage.SUCCEEDED)
+        assertTrue(InstallationStage.fromEvent("unknown-private-payload") == null)
+    }
+
+    @Test
     fun addressEditRevokesPreviouslyConfirmedTarget() {
         val vm = HelperViewModel()
         vm.addressState.value = "192.168.1.10:5555"

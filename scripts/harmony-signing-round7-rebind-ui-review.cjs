@@ -202,6 +202,13 @@ async function test(name, fn) {
 }
 
 (async () => {
+  await test('旧历史仍可展示但点击续签缺少原包/账号绑定时零签装、零强制换材', async () => {
+    const auth = new MemoryAuth();const page=makePage(auth,{preexistingReady:true});
+    page.ctx={filesDir:'/synthetic'};page.recent=[{file:'hap-1-1.hap',bundle:'com.example.demo',device:'a'.repeat(64),model:'synthetic',expires:1893456000}];
+    let signs=0,invalidates=0;page.signing={signAndInstall:async()=>{signs++},invalidateProfile:()=>{invalidates++}};
+    await page.signAndInstall(true,page.recent[0]);
+    assert.equal(signs,0);assert.equal(invalidates,0);assert.equal(page.recent.length,1);assert.match(page.error,/旧记录缺少原包或账号绑定/);assert.equal(page.busy,false);
+  });
   await test('静态接线：旧主体冲突专属确认区在设置页可达，普通故障仍用原重试横幅', async () => {
     const builderStart = indexSource.indexOf('  LegacyRebindGate() {');
     assert.ok(builderStart > 0, 'LegacyRebindGate builder missing');

@@ -15,7 +15,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -83,7 +82,7 @@ data class TokenData(
     val expiresAt: Long,
     /** 加密保存在 token 记录内，仅作为 OAuth 登录会话的本地版本标识。 */
     val sessionId: String = "",
-)
+) { override fun toString() = "TokenData([redacted])" }
 
 data class PollOutcome(
     val kind: String,
@@ -100,11 +99,6 @@ private data class HttpResult(
     val text: String,
 )
 
-private data class LoopbackCallback(
-    val port: Int,
-    val path: String,
-)
-
 private fun nowUnix(): Long = System.currentTimeMillis() / 1000L
 
 private fun encodeForm(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -119,23 +113,6 @@ private fun mapAgcError(code: String, message: String): String = when (code) {
     "204144776" -> "未在 AGC 找到已注册的调试设备（$code）：请先将设备 UDID 添加到 AGC 调试设备。"
     "204144772" -> "该设备 UDID 已注册（$code）：$message"
     else -> "AGC 返回错误（$code）：$message"
-}
-
-private fun parseLoopback(redirectUri: String): LoopbackCallback? {
-    if (!redirectUri.startsWith("http://")) return null
-    val rest = redirectUri.substring("http://".length)
-    val slash = rest.indexOf('/')
-    val authority = if (slash >= 0) rest.substring(0, slash) else rest
-    var path = if (slash >= 0) rest.substring(slash) else "/"
-    val query = path.indexOf('?')
-    if (query >= 0) path = path.substring(0, query)
-    if (path.isEmpty()) path = "/"
-    val colon = authority.indexOf(':')
-    val host = (if (colon >= 0) authority.substring(0, colon) else authority).lowercase()
-    if (host != "127.0.0.1" && host != "localhost") return null
-    val port = if (colon >= 0) authority.substring(colon + 1).toIntOrNull() else 80
-    if (port == null || port <= 0 || port > 65535) return null
-    return LoopbackCallback(port, path)
 }
 
 private fun agcErrorMessage(status: Int, text: String): String = when (status) {
@@ -184,6 +161,21 @@ class AuthService(
     private var saJson: String? = null
     private var appId: String = ""
     private val metaCache = mutableMapOf<String, String>()
+
+    private val login = OfficialOAuthLogin(object : OfficialOAuthBackend {
+        override fun startCallback(port: Int, path: String, state: String) = transport.oauthStart(port, path, state)
+        override fun pollCallback(): String = transport.oauthPoll()
+        override fun stopCallback() = transport.oauthStop()
+        override fun openAuthorization(config: OAuthClientConfig, state: String) = openBrowser(authorizeUrl(config, state))
+        override suspend fun exchange(code: String, config: OAuthClientConfig): TokenData = exchangeCode(code, config)
+        override fun commit(value: TokenData, config: OAuthClientConfig) {
+            check(clientId == config.clientId && redirectUri == config.redirectUri && clientSecret == config.clientSecret) { "登录配置已变化。" }
+            storeToken(value)
+            token = value
+            authMode = AUTH_MODE_OAUTH
+            prefs.edit().putString(KEY_AUTH_MODE, AUTH_MODE_OAUTH).apply()
+        }
+    })
 
     fun init() {
         clientId = prefs.getString(KEY_CLIENT_ID, com.yopu.helper.BuildConfig.OAUTH_CLIENT_ID)?.trim().orEmpty()
@@ -278,13 +270,19 @@ class AuthService(
         redirectInput: String,
         secretInput: String = "",
         clearSecret: Boolean = false,
-    ) {
+    ) = synchronized(login) {
         val id = clientIdInput.trim()
         var redirect = redirectInput.trim()
         if (redirect.isEmpty()) redirect = DEFAULT_REDIRECT_URI
         if (id.isEmpty()) throw IllegalStateException("client_id 不能为空。")
         if (!redirect.startsWith("http://") && !redirect.startsWith("https://")) {
             throw IllegalStateException("回调地址必须以 http:// 或 https:// 开头。")
+        }
+        OAuthClientConfig(id, redirect, "").callback()
+        cancelLogin()
+        if (clientId != id || redirectUri != redirect) {
+            token = null
+            prefs.edit().remove(TOKEN_KEY).apply()
         }
         clientId = id
         redirectUri = redirect
@@ -308,13 +306,15 @@ class AuthService(
         prefs.edit().putString(KEY_APP_ID, value).apply()
     }
 
-    fun setAuthMode(mode: String) {
+    fun setAuthMode(mode: String) = synchronized(login) {
+        cancelLogin()
         val clean = if (mode == AUTH_MODE_SERVICE_ACCOUNT) AUTH_MODE_SERVICE_ACCOUNT else AUTH_MODE_OAUTH
         authMode = clean
         prefs.edit().putString(KEY_AUTH_MODE, clean).apply()
     }
 
     suspend fun importServiceAccount(jsonText: String, appIdInput: String) {
+        cancelLogin()
         val app = appIdInput.trim()
         if (app.isEmpty()) throw IllegalStateException("请填写 AGC 应用 App ID（appId）。")
         val cleanJson = jsonText.trim()
@@ -395,18 +395,9 @@ class AuthService(
         editor.apply()
     }
 
-    private fun generateState(): String {
-        val bytes = ByteArray(16)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
-    private fun authorizeUrl(state: String): String {
-        var url = "$OAUTH_AUTHORIZE_URL?response_type=code&client_id=${encodeForm(clientId)}" +
-            "&redirect_uri=${encodeForm(redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline"
-        if (state.isNotEmpty()) url += "&state=${encodeForm(state)}"
-        return url
-    }
+    private fun authorizeUrl(config: OAuthClientConfig, state: String): String =
+        "$OAUTH_AUTHORIZE_URL?response_type=code&client_id=${encodeForm(config.clientId)}" +
+            "&redirect_uri=${encodeForm(config.redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline&state=${encodeForm(state)}"
 
     private fun openBrowser(url: String) {
         try {
@@ -419,100 +410,39 @@ class AuthService(
         }
     }
 
-    /** 返回 "auto" 表示本机回环自动回调，"manual" 表示需手动粘贴授权码。 */
-    fun beginLogin(): String {
-        if (!isConfigured()) {
-            throw IllegalStateException("请先填写并保存 client_id 与回调地址。")
-        }
-        val loopback = parseLoopback(redirectUri)
-        if (loopback == null) {
-            openBrowser(authorizeUrl(""))
-            return "manual"
-        }
-        val state = generateState()
-        transport.oauthStart(loopback.port, loopback.path, state)
-        try {
-            openBrowser(authorizeUrl(state))
-        } catch (e: Exception) {
-            transport.oauthStop()
-            throw e
-        }
-        return "auto"
-    }
+    /** Uses only the registered client config; HTTPS manual return keeps full state binding. */
+    fun beginLogin(): String = login.begin(OAuthClientConfig(clientId, redirectUri, clientSecret))
 
-    fun cancelLogin() {
-        transport.oauthStop()
-    }
+    fun cancelLogin() = login.cancel()
 
-    suspend fun pollLogin(): PollOutcome {
-        val raw = transport.oauthPoll()
-        if (raw == "pending") return PollOutcome("pending", "")
-        if (raw == "idle") return PollOutcome("idle", "")
-        if (raw.startsWith("ok:")) {
-            val code = raw.substring(3)
-            transport.oauthStop()
-            return try {
-                submitCode(code)
-                PollOutcome("success", "")
-            } catch (e: Exception) {
-                PollOutcome("error", e.message ?: "登录失败")
-            }
-        }
-        if (raw.startsWith("err:")) {
-            transport.oauthStop()
-            return PollOutcome("error", raw.substring(4))
-        }
-        return PollOutcome("error", "登录回调状态未知")
-    }
+    suspend fun pollLogin(): PollOutcome = login.poll()
 
+    /** HTTPS registered callbacks are supported by pasting the complete redirected URL. */
     suspend fun submitCode(code: String) {
-        val clean = code.trim()
-        if (clean.isEmpty()) throw IllegalStateException("授权码不能为空。")
-        if (!isConfigured()) throw IllegalStateException("请先填写并保存 client_id 与回调地址。")
-        var body = "grant_type=authorization_code&code=${encodeForm(clean)}" +
-            "&client_id=${encodeForm(clientId)}&redirect_uri=${encodeForm(redirectUri)}"
-        if (clientSecret.isNotEmpty()) body += "&client_secret=${encodeForm(clientSecret)}"
-        val headers = mapOf(
-            "Content-Type" to "application/x-www-form-urlencoded",
-            "Accept" to "application/json",
-        )
+        val result = login.submitRedirect(code)
+        check(result.kind == "success") { result.message }
+    }
+
+    private suspend fun exchangeCode(code: String, config: OAuthClientConfig): TokenData {
+        var body = "grant_type=authorization_code&code=${encodeForm(code)}" +
+            "&client_id=${encodeForm(config.clientId)}&redirect_uri=${encodeForm(config.redirectUri)}"
+        if (config.clientSecret.isNotEmpty()) body += "&client_secret=${encodeForm(config.clientSecret)}"
         val result = withContext(Dispatchers.IO) {
-            try {
-                requestText(OAUTH_TOKEN_URL, "POST", headers, body)
-            } catch (e: IOException) {
-                throw IllegalStateException("无法连接华为登录服务：${e.message ?: "网络错误"}")
-            }
+            requestText(OAUTH_TOKEN_URL, "POST", mapOf("Content-Type" to "application/x-www-form-urlencoded", "Accept" to "application/json"), body)
         }
-        if (result.status !in 200..299) {
-            throw IllegalStateException("登录换取令牌失败：${agcErrorMessage(result.status, result.text)}")
-        }
-        val parsed = try {
-            JSONObject(result.text)
-        } catch (e: Exception) {
-            throw IllegalStateException("登录响应解析失败，请稍后重试。")
-        }
+        check(result.status in 200..299) { "华为授权交换失败。" }
+        val parsed = JSONObject(result.text)
         val access = parsed.optString("access_token", "")
-        if (access.isEmpty()) throw IllegalStateException("登录响应缺少 access_token，请稍后重试。")
-        val expiresIn = if (parsed.has("expires_in") && !parsed.isNull("expires_in")) {
-            parsed.optLong("expires_in", 3600L)
-        } else {
-            3600L
-        }
-        val stored = TokenData(
-            accessToken = access,
-            refreshToken = parsed.optString("refresh_token", ""),
-            expiresAt = nowUnix() + expiresIn,
-            sessionId = OAuthSessionPolicy.newSessionId(),
-        )
-        storeToken(stored)
-        token = stored
-        authMode = AUTH_MODE_OAUTH
-        prefs.edit().putString(KEY_AUTH_MODE, AUTH_MODE_OAUTH).apply()
+        val expiresIn = parsed.optLong("expires_in", 3600L)
+        check(access.isNotBlank() && access.length <= 16_384 && expiresIn in 1..31_536_000) { "华为授权响应无效。" }
+        return TokenData(access, parsed.optString("refresh_token", ""), nowUnix() + expiresIn, OAuthSessionPolicy.newSessionId())
     }
 
     /** 返回有效 access token；过期前 120 秒内自动使用 refresh_token 续期。 */
     suspend fun ensureToken(): TokenData {
         val current = token ?: throw IllegalStateException("尚未登录华为账号，请先在设置中登录或导入 Service Account。")
+        val refreshClient = clientId
+        val refreshRedirect = redirectUri
         if (current.accessToken.isNotEmpty() && current.expiresAt > nowUnix() + 120) {
             return current
         }
@@ -556,8 +486,11 @@ class AuthService(
             expiresAt = nowUnix() + expiresIn,
             sessionId = OAuthSessionPolicy.sessionAfterRefresh(current.sessionId),
         )
-        storeToken(updated)
-        token = updated
+        synchronized(login) {
+            check(token === current && clientId == refreshClient && redirectUri == refreshRedirect) { "续期期间账号已变化，请重新登录。" }
+            storeToken(updated)
+            token = updated
+        }
         return updated
     }
 
@@ -569,8 +502,8 @@ class AuthService(
         return current
     }
 
-    fun logout() {
-        transport.oauthStop()
+    fun logout() = synchronized(login) {
+        cancelLogin()
         token = null
         prefs.edit().remove(TOKEN_KEY).apply()
         if (authMode == AUTH_MODE_OAUTH) {
@@ -747,23 +680,28 @@ class AuthService(
     suspend fun agcDownload(url: String, label: String): ByteArray {
         if (url.trim().isEmpty()) throw IllegalStateException("AGC 未返回${label}下载地址。")
         return withContext(Dispatchers.IO) {
-            val conn = URL(url.trim()).openConnection() as HttpURLConnection
+            val conn = URL(AgcDownloadPolicy.checkedUrl(url)).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 30000
                 conn.readTimeout = 30000
-                conn.instanceFollowRedirects = true
+                conn.instanceFollowRedirects = false
                 conn.useCaches = false
                 val status = conn.responseCode
                 if (status !in 200..299) {
-                    val detail = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                    throw IllegalStateException("下载${label}失败（HTTP $status）：${truncate(detail, 160)}")
+                    throw IllegalStateException("下载${label}失败（HTTP $status），未跟随重定向。")
                 }
-                val bytes = conn.inputStream.use { it.readBytes() }
+                check(conn.contentLengthLong <= 2 * 1024 * 1024) { "签名材料超过大小限制。" }
+                val bytes = conn.inputStream.use { input ->
+                    val out=java.io.ByteArrayOutputStream()
+                    val buffer=ByteArray(8192)
+                    while(true) { val n=input.read(buffer);if(n<0)break;check(out.size()+n<=2*1024*1024) { "签名材料超过大小限制。" };out.write(buffer,0,n) }
+                    out.toByteArray()
+                }
                 if (bytes.isEmpty()) throw IllegalStateException("下载${label}内容为空。")
                 bytes
             } catch (e: IOException) {
-                throw IllegalStateException("下载${label}失败：${e.message ?: "网络错误"}")
+                throw IllegalStateException("下载${label}失败，请检查网络后重试；不会自动重新申请证书。")
             } finally {
                 conn.disconnect()
             }

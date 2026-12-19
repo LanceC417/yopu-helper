@@ -8,6 +8,7 @@ use std::time::Duration;
 
 mod oauth_callback;
 pub mod p12;
+pub mod portable_verify;
 pub mod service_account;
 pub mod signing;
 #[cfg(test)]
@@ -694,6 +695,35 @@ pub extern "C" fn yopu_sign_import_p12(
             write_error(error_buffer, error_capacity, "导入 PKCS#12 异常中止");
             2
         }
+    }
+}
+
+/// Strict candidate-only Profile proof. Output is a bounded public receipt JSON;
+/// no caller-provided success flag, expected expiry or clock can bypass trust.
+#[no_mangle]
+pub extern "C" fn yopu_sign_verify_candidate(
+    key_path: *const c_char, cert_path: *const c_char, profile_path: *const c_char,
+    bundle_name: *const c_char, udid: *const c_char, approved_acls_json: *const c_char,
+    output: *mut u8, output_capacity: usize, output_length: *mut usize,
+    error_buffer: *mut c_char, error_capacity: usize,
+) -> i32 {
+    let result = panic::catch_unwind(|| -> Result<String,String> {
+        let key = text_arg(key_path,"候选私钥路径")?;
+        let cert = text_arg(cert_path,"候选证书路径")?;
+        let profile = text_arg(profile_path,"候选 Profile 路径")?;
+        let bundle = text_arg(bundle_name,"本地应用包名")?;
+        let device = text_arg(udid,"当前选中设备")?;
+        let acls = text_arg(approved_acls_json,"批准 ACL 集合")?;
+        let receipt = portable_verify::verify_candidate_files(&key,&cert,&profile,&bundle,&device,&acls)?;
+        serde_json::to_string(&receipt).map_err(|_|"无法编码候选验证回执".into())
+    });
+    match result {
+        Ok(Ok(value)) => match write_output(output,output_capacity,output_length,&value) {
+            Ok(()) => {write_error(error_buffer,error_capacity,"");0},
+            Err(e) => {write_error(error_buffer,error_capacity,&e);1},
+        },
+        Ok(Err(e)) => {write_error(error_buffer,error_capacity,&e);1},
+        Err(_) => {write_error(error_buffer,error_capacity,"候选 Profile 验证异常中止");2},
     }
 }
 

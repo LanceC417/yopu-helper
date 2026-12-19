@@ -810,6 +810,8 @@ export class AuthService {
   private metaCache: Map<string, string> = new Map<string, string>();
   // P0-3：OAuth 仅凭 clientId 无法区分用户；缓存主体绑定到“本次登录会话”的随机标识，
   // 不落盘、不含明文 token，进程重启或退出后必然变化，从而不会跨登录会话复用旧账号材料。
+  private loginGeneration: number = 0;
+  private loginCommitStarted: boolean = false;
   private oauthSessionId: string = '';
   private oauthSeenFingerprint: string = '';
   // 当前已接受提交的绑定记录；null 表示尚未 init 或存储已锁定。
@@ -1348,6 +1350,16 @@ export class AuthService {
       return this.resolvedApp;
     }
     return this.getAppId();
+  }
+
+  /** Stable verified owner for certificate reconciliation; not an access token or an authorization substitute. */
+  certificateOwner(): string {
+    const principal: string = this.principalId().trim();
+    if (this.authMode === AUTH_MODE_OAUTH && principal !== '' && this.teamOwner === principal &&
+      /^[0-9]{1,64}$/.test(this.teamId)) {
+      return 'team:' + this.teamId;
+    }
+    return principal;
   }
 
   async resolveSigningApp(bundle: string): Promise<void> {
@@ -2607,15 +2619,19 @@ export class AuthService {
 
   /** 返回 auto 表示本机回环自动回调，manual 表示需手动粘贴授权码。 */
   async beginLogin(): Promise<string> {
+    if (!this.cancelLogin()) { throw new Error('正在安全保存登录结果，请稍候。'); }
+    const generation: number = this.loginGeneration;
     if (!this.isConfigured()) {
       throw new Error('请先填写并保存 client_id 与回调地址。');
     }
     const loopback: LoopbackCallback | null = parseLoopback(this.redirectUri);
     if (loopback === null) {
       await this.openBrowser(this.authorizeUrl(''));
+      if (generation !== this.loginGeneration) { throw new Error('登录已取消。'); }
       return 'manual';
     }
     const state: string = await this.generateState();
+    if (generation !== this.loginGeneration) { throw new Error('登录已取消。'); }
     this.transport.oauthStart(loopback.port, loopback.path, state);
     try {
       await this.openBrowser(this.authorizeUrl(state));
@@ -2623,11 +2639,15 @@ export class AuthService {
       this.transport.oauthStop();
       throw err as Error;
     }
+    if (generation !== this.loginGeneration) { throw new Error('登录已取消。'); }
     return 'auto';
   }
 
-  cancelLogin(): void {
+  cancelLogin(): boolean {
+    if (this.loginCommitStarted) { return false; }
+    this.loginGeneration += 1;
     this.transport.oauthStop();
+    return true;
   }
 
   async pollLogin(): Promise<PollOutcome> {
@@ -2656,12 +2676,14 @@ export class AuthService {
   }
 
   async submitCode(code: string): Promise<void> {
+    const generation: number = this.loginGeneration;
     const clean: string = code.trim();
     if (clean === '') {
       throw new Error('授权码不能为空。');
     }
     const base: AuthBindingRecord = this.ensureBindingReady();
     await this.assertBindingConsistent(base);
+    if (generation !== this.loginGeneration) { throw new Error('登录已取消。'); }
     if (!this.isConfigured()) {
       throw new Error('请先填写并保存 client_id 与回调地址。');
     }
@@ -2707,6 +2729,9 @@ export class AuthService {
     if (!base.token.present || base.token.digest !== next.token.digest) {
       changes.push({ alias: TOKEN_ALIAS, nextValue: payload });
     }
+    if (generation !== this.loginGeneration) { throw new Error('登录已取消，未保存迟到的授权结果。'); }
+    this.loginCommitStarted = true;
+    try {
     const failure: Error | null = await this.commitBindingChange(next, changes,
       [{ key: KEY_AUTH_MODE, value: AUTH_MODE_OAUTH }], []);
     if (failure !== null) {
@@ -2721,6 +2746,9 @@ export class AuthService {
     this.oauthSeenFingerprint = '';
     this.oauthSessionId = '';
     this.authMode = AUTH_MODE_OAUTH;
+    } finally {
+      this.loginCommitStarted = false;
+    }
   }
 
   /** 返回有效 access token；过期前 120 秒内自动使用 refresh_token 续期。 */
@@ -2826,6 +2854,9 @@ export class AuthService {
   }
 
   async logout(): Promise<void> {
+    // Explicit account logout retains its emergency-generation override; only
+    // the optional waiting-dialog cancel is deferred during a secure commit.
+    this.loginGeneration += 1;
     this.transport.oauthStop();
     const previousToken: TokenData | null = this.token;
     if (!this.isStorageReady()) {

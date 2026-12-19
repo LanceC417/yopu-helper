@@ -19,6 +19,10 @@ export const importP12: (
 ) => Promise<string>;
 export const profileExpiry: (profilePath: string) => Promise<string>;
 export const verifyMaterial: (keyPath: string, certPath: string) => Promise<string>;
+export const verifyCandidate: (
+  keyPath: string, certPath: string, profilePath: string,
+  bundleName: string, udid: string, approvedAclsJson: string,
+) => Promise<string>;
 export const serviceAccountJwt: (credentialJson: string) => Promise<string>;
 export const oauthStart: (port: number, callbackPath: string, expectedState: string) => void;
 export const oauthPoll: () => string;

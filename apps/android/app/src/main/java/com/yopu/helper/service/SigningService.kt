@@ -17,6 +17,8 @@ data class SignResult(
     val deviceId: String,
     val bundleName: String,
     val expiresAt: Long,
+    val inputSha256: String = "",
+    val principalSha256: String = "",
 )
 
 data class RenewalStatus(
@@ -119,6 +121,10 @@ class SigningService internal constructor(
             transport.profileExpiry(profilePath)
         override suspend fun verifyMaterial(keyPath: String, certPath: String) =
             transport.verifyMaterial(keyPath, certPath)
+        override suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+            bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof =
+            transport.verifyCandidate(keyPath, certPath, profilePath, bundleName, udid, approvedAcls)
+
     }
     private val metaStore = object : MetaStore {
         override fun get(key: String, fallback: String): String = auth.getMeta(key, fallback)
@@ -497,6 +503,8 @@ class SigningService internal constructor(
         hapName: String,
         expectedDevice: String? = null,
         expectedBundle: String? = null,
+        expectedInputSha256: String? = null,
+        expectedPrincipalSha256: String? = null,
         log: EventLog,
     ): SignResult {
         if (!signingActive.compareAndSet(false, true)) {
@@ -504,6 +512,7 @@ class SigningService internal constructor(
         }
         try {
             return withContext(Dispatchers.IO) {
+                InstallInputSnapshot.capture(File(hapPath), File(rootDir, "install-inputs"), expectedInputSha256).use { input ->
                 migrateLegacyIfNeeded()
                 logSink = log
                 try {
@@ -529,13 +538,15 @@ class SigningService internal constructor(
                     }
 
                     log("parsing_bundle", hapName)
-                    val bundleName = transport.hapBundleName(hapPath)
+                    val bundleName = transport.hapBundleName(input.file.absolutePath)
                     if (bundleName.isEmpty()) throw IllegalStateException("未能解析 HAP 的 bundleName。")
                     log("bundle", bundleName)
                     signedBase().mkdirs()
                     var udid = ""
                     var deviceId = ""
                     check(expectedBundle == null || (!imported && expectedBundle == bundleName)) { "应用或签名方式已变化，请重新选择安装包。" }
+                    val principalHash = if (imported) "" else ProvisionPolicy.sha256Hex(principalNow())
+                    check(expectedPrincipalSha256 == null || (!imported && principalHash == expectedPrincipalSha256)) { "授权会话已变化，请重新选择原安装包并安装，不能沿用旧续签记录。" }
                     if (!imported) {
                         log("reading_udid", "")
                         udid = transport.udid(target)
@@ -543,6 +554,7 @@ class SigningService internal constructor(
                         deviceId = java.security.MessageDigest.getInstance("SHA-256").digest(udid.toByteArray())
                             .joinToString("") { "%02x".format(it) }
                         check(expectedDevice == null || expectedDevice == deviceId) { "请连接上次安装这个应用的设备。" }
+                        log("resolving_app", "")
                         auth.resolveSigningApp(bundleName)
                         ensureOnlineReady()
                     }
@@ -565,24 +577,61 @@ class SigningService internal constructor(
                     val signedName = "${internalStem.take(48)}-signed-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.hap"
                     val signedPath = File(signedBase(), signedName).absolutePath
 
+                    log("verifying_materials", "")
+                    val candidateSnapshot = if (materials.meta.candidatePolicy != 0) {
+                        val selectedUdid = transport.udid(target)
+                        check(selectedUdid == udid) { "选中的设备已变化，请重新连接。" }
+                        val scope = authSnapshot()
+                        CandidateProfilePolicy.requireScope(materials, scope.first, scope.second, bundleName, selectedUdid)
+                        CandidateProfilePolicy.verifyBeforeUse(materials, bundleName, selectedUdid, clock()) {
+                            key, cert, profile, bundle, selected, acls ->
+                            transport.verifyCandidate(key, cert, profile, bundle, selected, acls)
+                        }
+                        CandidateProfilePolicy.captureMaterials(materials)
+                    } else null
+                    input.verify()
                     log("signing", hapName)
                     try {
                         transport.signHap(
-                            inputHap = hapPath,
+                            inputHap = input.file.absolutePath,
                             outputHap = signedPath,
                             keyPath = materials.files.keyFile.absolutePath,
                             certPath = materials.files.certFile.absolutePath,
                             profilePath = materials.files.profileFile.absolutePath,
                         )
+                        input.verify()
                         log("signed", "")
 
+                        // Signing may await native work: rebind the live selected
+                        // target/account/app and cryptographic proof afterwards.
+                        // This new strict gate must never reinterpret old imports.
+                        if (candidateSnapshot != null) {
+                            val selectedUdid = transport.udid(target)
+                            val outputBundle = transport.hapBundleName(signedPath)
+                            check(outputBundle == bundleName) { "签名产物的应用包名已变化，拒绝安装。" }
+                            var scope = authSnapshot()
+                            CandidateProfilePolicy.requireScope(materials, scope.first, scope.second, outputBundle, selectedUdid)
+                            CandidateProfilePolicy.requireUnchangedMaterials(materials, candidateSnapshot)
+                            CandidateProfilePolicy.verifyBeforeUse(materials, outputBundle, selectedUdid, clock()) {
+                                key, cert, profile, bundle, selected, acls ->
+                                transport.verifyCandidate(key, cert, profile, bundle, selected, acls)
+                            }
+                            CandidateProfilePolicy.requireUnchangedMaterials(materials, candidateSnapshot)
+                            scope = authSnapshot()
+                            CandidateProfilePolicy.requireScope(materials, scope.first, scope.second, outputBundle, selectedUdid)
+                        }
+                        if (!imported) check(principalHash == ProvisionPolicy.sha256Hex(principalNow())) { "安装前授权会话已变化，已停止安装。" }
+                        log("installing", "")
                         val output = transport.install(target, signedPath)
+                        log("installed", "")
                         if (output.isNotEmpty()) log("output", output)
                         SignResult(
                             signedPath = signedPath,
                             deviceId = deviceId,
                             bundleName = bundleName,
                             expiresAt = materials.meta.expiresAt,
+                            inputSha256 = input.sha256,
+                            principalSha256 = principalHash,
                         )
                     } catch (e: Exception) {
                         // 只回收本次新建的失败输出，不删除其他签名或任何有效材料。
@@ -595,6 +644,7 @@ class SigningService internal constructor(
                     }
                 } finally {
                     logSink = { _, _ -> }
+                }
                 }
             }
         } finally {

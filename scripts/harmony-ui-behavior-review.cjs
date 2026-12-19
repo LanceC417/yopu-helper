@@ -3,13 +3,14 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const ts = require(require.resolve('typescript', { paths: [path.resolve('apps/desktop')] }));
+global.canIUse = () => true;
 const ETS = 'apps/harmony/entry/src/main/ets/';
 function load(rel, req) {
   const file = path.resolve(ETS + rel);
   const js = ts.transpileModule(fs.readFileSync(file, 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const api = {};
-  new Function('exports', 'require', js)(api, req);
+  new Function('exports', 'require', js)(api, name => name === '@kit.CryptoArchitectureKit' ? {cryptoFramework:{createMd:()=>{const h=require('node:crypto').createHash('sha256');return {update:async({data})=>{h.update(data)},digest:async()=>({data:new Uint8Array(h.digest())})}}}} : req(name));
   return api;
 }
 function memFs() {
@@ -24,7 +25,8 @@ function memFs() {
     listFileSync: p => [...files.keys()].filter(k => k.startsWith(p + '/')).map(k => k.slice(p.length + 1)),
     copyFileSync: (s, d) => { calls.syncCopy++; if (!files.has(s)) throw Error('missing ' + s); files.set(d, files.get(s)); },
     copyFile: async (s, d) => { calls.asyncCopy++; if (!files.has(s)) throw Error('missing ' + s); files.set(d, files.get(s)); },
-    statSync: p => ({ size: (files.get(p) || '').length }),
+    statSync: p => ({ size: (files.get(p) || '').length,mtime:0,ino:1n,isFile:()=>files.has(p)&&files.get(p)!=='dir' }),
+    OpenMode:{READ_ONLY:0},open:async p=>({fd:p}),close:async()=>{},read:async(p,b,o)=>{const d=Buffer.from(files.get(p)||'');const n=Math.min(o.length,Math.max(0,d.length-o.offset));new Uint8Array(b).set(d.subarray(o.offset,o.offset+n));return n},
     readTextSync: p => files.get(p),
   };
   return api;
@@ -107,6 +109,29 @@ function check(ok, label, details = '') { total++; if (!ok) failed++; console.lo
   let hapErr = '';
   try { await hapApi2.pickHap({ filesDir: '/mock' }, () => {}); } catch (e) { hapErr = e.message; }
   check(hapErr !== '' && ![...fio2.files.keys()].some(k => k.startsWith('/mock/hap/')), '复制失败无半成品残留', hapErr);
+  check(info.sha256===require('node:crypto').createHash('sha256').update('x'.repeat(100)).digest('hex'), '选包复制后保存实际 SHA256');
+  fio.files.set('/large.hap','b'.repeat(700000));
+  const originalRead=fio.read;let reads=0,maxRead=0;
+  fio.read=async(fd,b,o)=>{reads++;maxRead=Math.max(maxRead,o.length);return originalRead(fd,b,o)};
+  check(await hapApi.hapSha256('/large.hap')===require('node:crypto').createHash('sha256').update('b'.repeat(700000)).digest('hex')&&reads===4&&maxRead<=256*1024,'700KB HAP 分块异步摘要，单次缓冲不超过256KiB');
+  fio.files.set(info.path,'same filename replacement');let digestRejected=false;
+  try{await hapApi.assertHapSha256(info.path,info.sha256)}catch{digestRejected=true}
+  check(digestRejected,'同一路径正文替换摘要拒绝');
+  fio.read=async()=>0;let shortRejected=false;
+  try{await hapApi.hapSha256('/large.hap')}catch{shortRejected=true}
+  check(shortRejected,'提前EOF不产生可接受摘要');fio.read=originalRead;
+  const stat=fio.statSync;fio.statSync=p=>({...stat(p),size:3*1024*1024*1024});let bounded=false;
+  try{await hapApi.hapSha256('/large.hap')}catch{bounded=true}
+  check(bounded,'大于2GiB输入先验拒绝');fio.statSync=stat;
+  // Execute the real page direct-install method with the real streaming hash module.
+  const pageText=fs.readFileSync(ETS+'pages/Index.ets','utf8');
+  const direct=pageText.slice(pageText.indexOf('  private async directInstall()'),pageText.indexOf('  private async saveRecent('));
+  const directJS=ts.transpileModule('class DirectPage {'+direct+'} exports.DirectPage=DirectPage;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  const directApi={};new Function('exports','assertHapSha256','resolveInstallTarget','formatString',directJS)(directApi,hapApi.assertHapSha256,()=>({ok:true,target:'selected'}),(_,args)=>args.join(' '));
+  function directPage(){let installs=0;let reads=0;const page=new directApi.DirectPage();Object.assign(page,{busy:false,hapPath:'/direct.hap',hapName:'direct.hap',locale:'zh',address:'selected',connectedEndpoint:'selected',hapDigest:require('node:crypto').createHash('sha256').update('original').digest('hex'),transport:{udid:async()=>{reads++;return 'D1'},install:async()=>{installs++;return 'ok'}},strings:()=>({logInstalling:'install',installDone:'done',logInstallDone:'done',installFailed:'failed'}),log:()=>{},errorText:e=>e.message});fio.files.set('/direct.hap','original');return {page,installs:()=>installs,reads:()=>reads}}
+  const directOK=directPage();await directOK.page.directInstall();check(directOK.installs()===1&&directOK.page.installed===true,'已签包直接安装：真实摘要和同一设备均复核成功才安装');
+  const replaced=directPage();fio.files.set('/direct.hap','replacement');await replaced.page.directInstall();check(replaced.installs()===0&&replaced.page.installed===false,'已签包同路径字节替换在设备/安装前被拒绝');
+  const changedDevice=directPage();let deviceReads=0;changedDevice.page.transport.udid=async()=>++deviceReads<3?'D1':'D2';await changedDevice.page.directInstall();check(changedDevice.installs()===0&&changedDevice.page.installed===false,'直接安装最终设备变化零安装');
   // MaterialStore 会话协议（真实模块，页面侧调用序列）
   const mfs = memFs();
   const matApi = load('services/MaterialStore.ets', () => ({ picker: pickerMock([

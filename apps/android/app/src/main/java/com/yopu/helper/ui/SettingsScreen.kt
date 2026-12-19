@@ -178,6 +178,7 @@ fun SettingsScreen(
     val pickedPaths = rememberUpdatedState(Pair(p12Path, p7bPath))
     DisposableEffect(Unit) {
         onDispose {
+            auth.cancelLogin()
             // 离开设置或 Activity 重建时回收本页复制的临时选择文件。
             val (oldP12, oldP7b) = pickedPaths.value
             deleteQuietly(oldP12?.let { File(it) })
@@ -272,11 +273,12 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(waitingLogin) {
-        while (waitingLogin) {
+    LaunchedEffect(waitingLogin, loginMode) {
+        while (waitingLogin || loginMode == "manual") {
             delay(700)
-            if (!waitingLogin) break
+            if (!waitingLogin && loginMode != "manual") break
             val outcome = runCatching { auth.pollLogin() }.getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
                 PollOutcome("error", it.message ?: strings.signInstallFailed)
             }
             if (outcome.kind == "pending") continue
@@ -289,6 +291,8 @@ fun SettingsScreen(
                     accountMessage = strings.loginDone
                 }
                 "error" -> {
+                    loginMode = ""
+                    manualCode = ""
                     accountError = outcome.message.ifEmpty { strings.signInstallFailed }
                     accountMessage = ""
                 }
@@ -434,6 +438,7 @@ fun SettingsScreen(
             }
 
             SectionCard(strings.accountSection) {
+                Text(strings.accountSetupHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     when {
                         authMode == AUTH_MODE_SERVICE_ACCOUNT && saConfigured -> strings.saStatusConfigured
@@ -716,7 +721,7 @@ fun SettingsScreen(
                                         accountBusy = false
                                     }
                                 },
-                                enabled = !accountBusy && !waitingLogin,
+                                enabled = !accountBusy && !waitingLogin && auth.isConfigured(),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(strings.signInHuawei, maxLines = 1)
@@ -739,6 +744,7 @@ fun SettingsScreen(
                                     onClick = {
                                         waitingLogin = false
                                         loginMode = ""
+                                        manualCode = ""
                                         accountError = ""
                                         accountMessage = ""
                                         auth.cancelLogin()
@@ -748,6 +754,7 @@ fun SettingsScreen(
                                 }
                             }
                         } else if (loginMode == "manual") {
+                            OutlinedButton(onClick = { auth.cancelLogin(); loginMode = ""; manualCode = "" }, enabled = !accountBusy) { Text(strings.cancel) }
                             Text(
                                 strings.manualCodeHint,
                                 style = MaterialTheme.typography.bodySmall,

@@ -5,6 +5,7 @@
 const path = require('node:path')
 const fsNode = require('node:fs')
 const ts = require(require.resolve('typescript', { paths: [path.resolve('apps/desktop')] }))
+global.canIUse = () => true
 const serviceDir = 'apps/harmony/entry/src/main/ets/services/'
 const load = name => ts.transpileModule(fsNode.readFileSync(serviceDir + name + '.ets', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
@@ -12,6 +13,7 @@ const load = name => ts.transpileModule(fsNode.readFileSync(serviceDir + name + 
 const materialJS = load('MaterialStore')
 const authJS = load('AuthService')
 const signJS = load('SigningService')
+const hapJS = ts.transpileModule(fsNode.readFileSync('apps/harmony/entry/src/main/ets/hap/HapStore.ets','utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
 const base = '/mock/signing/'
 const imp = base + 'imported/'
 const on = base + 'online/'
@@ -40,7 +42,7 @@ function makeFixture(opts) {
   const mode = opts.mode || 'service_account'
   const opt = { timeout: false, failCopy: opts.failCopy || null, calls: [], events: [], provisionError: null, failPutKey: opts.failPutKey || '', failPutMode: opts.failPutMode || 'once', putCount: 0 }
   const meta = {}
-  const files = new Map([['/input.p12', 'dummy'], ['/input.p7b', 'new profile']])
+  const files = new Map([['/input.p12', 'dummy'], ['/input.p7b', 'new profile'], ['/input.hap','synthetic input HAP'], ['/mock/demo.hap','synthetic input HAP']])
   if (['legacy', 'imported'].includes(mode)) {
     meta.signing_source = 'imported'
     meta.signing_profile_expires_at = String(future)
@@ -56,7 +58,8 @@ function makeFixture(opts) {
       if (blocked) throw Error('mock write failed')
       files.set(d, files.get(s))
     },
-    statSync: p => ({ size: files.get(p) ? String(files.get(p)).length : 0 }),
+    statSync: p => ({ size: files.get(p) ? String(files.get(p)).length : 0, mtime:0, ino:1n, isFile:()=>files.has(p) && files.get(p)!=='dir' }),
+    open: async p => ({fd:p}), close:async()=>{}, read:async(p,b,o)=>{const data=Buffer.from(String(files.get(p)||''));const count=Math.min(o.length,Math.max(0,data.length-o.offset));new Uint8Array(b).set(data.subarray(o.offset,o.offset+count));return count},
     readTextSync: p => files.get(p),
     OpenMode: { CREATE: 1, READ_WRITE: 2, TRUNC: 4 }, openSync: p => ({ fd: p }),
     writeSync: (p, b) => files.set(p, Buffer.from(b).toString()), closeSync: () => {}
@@ -71,9 +74,17 @@ function makeFixture(opts) {
     generateKeypair: async (k, c) => { opt.calls.push('keypair'); files.set(k, 'key-' + (opts.generateTag || 'v')); files.set(c, 'csr'); return 'csr' },
     signHap: async () => 'ok', install: async () => 'install success', udid: async () => 'D1', hapBundleName: async () => 'com.example.demo'
   }
-  const api = {}, authApi = {}, ctx = { filesDir: '/mock' }
-  const mock = n => ({ '@kit.CoreFileKit': { fileIo: fs }, '@kit.NetworkKit': { http: { RequestMethod: { GET: 'GET', POST: 'POST' } } }, './AuthService': authApi }[n] || {})
+  transport.verifyCandidate = async (key, cert, profile, bundle, udid, acls) => {
+    if (!files.has(key) || !files.has(cert) || !files.has(profile) || !bundle || !udid || acls.length !== 0)
+      throw Error('synthetic strict candidate mismatch')
+    const hash = p => require('node:crypto').createHash('sha256').update(String(files.get(p))).digest('hex')
+    const expiry = await transport.profileExpiry(profile)
+    return { expiresAt: expiry, certificateNotAfter: expiry + 3600, profileSha256: hash(profile), certificateSha256: hash(cert) }
+  }
+  const api = {}, authApi = {}, hapApi = {}, ctx = { filesDir: '/mock' }
+  const mock = n => ({ '@kit.CoreFileKit': { fileIo: fs }, '@kit.NetworkKit': { http: { RequestMethod: { GET: 'GET', POST: 'POST' } } }, '../hap/HapStore': hapApi, '@kit.CryptoArchitectureKit':{cryptoFramework:{createMd:()=>{const h=require('node:crypto').createHash('sha256');return {update:async({data})=>{h.update(data)},digest:async()=>({data:new Uint8Array(h.digest())})}}}}, './AuthService': authApi }[n] || {})
   new Function('exports', 'require', authJS)(authApi, mock)
+  new Function('exports', 'require', hapJS)(hapApi, mock)
   new Function('exports', 'require', signJS)(api, mock)
   const prefs = {
     getSync: (k, f) => meta[k] !== undefined ? meta[k] : f,
@@ -96,6 +107,7 @@ function makeFixture(opts) {
         opt.calls.push(url)
         if (url.endsWith('/device')) return '{}'
         if (url.includes('/device/list')) return JSON.stringify({ deviceList: [{ id: 1, udid: 'D1' }, { id: 2, udid: 'D2' }] })
+        if (url.endsWith('/cert/list')) return JSON.stringify({certList: opt.certList || []})
         if (url.endsWith('/cert')) {
           if (opts.certError) throw opts.certError
           return JSON.stringify({ certInfo: { id: 'cert-' + auth.saKeyId, certDownloadUrl: 'cert-' + auth.saKeyId } })
@@ -339,7 +351,7 @@ async function pickScenario(order, cancelSlot) {
     const f = makeFixture(); await f.get(); f.svc.invalidateProfile(); f.opt.calls = []
     let n = 0
     const origAgc = f.auth.agcSend
-    f.auth.agcSend = async (m, url) => { f.opt.calls.push(url); if (url.endsWith('/device')) return '{}'; if (url.includes('/device/list')) return JSON.stringify({ deviceList: [{ id: 1, udid: 'D1' }] }); if (url.endsWith('/cert')) return JSON.stringify({ certInfo: { id: 'cert-A', certDownloadUrl: 'cert-A' } }); if (url.endsWith('/provision')) { n++; if (n === 1) throw Error('certificate invalid'); throw Error('mock timeout') } throw Error('unexpected') }
+    f.auth.agcSend = async (m, url) => { f.opt.calls.push(url); if (url.endsWith('/device')) return '{}'; if (url.includes('/device/list')) return JSON.stringify({ deviceList: [{ id: 1, udid: 'D1' }] }); if (url.endsWith('/cert/list')) return JSON.stringify({certList:[]}); if (url.endsWith('/cert')) return JSON.stringify({ certInfo: { id: 'cert-A', certDownloadUrl: 'cert-A' } }); if (url.endsWith('/provision')) { n++; if (n === 1) throw Error('certificate invalid'); throw Error('mock timeout') } throw Error('unexpected') }
     await rejects(f.get(), /mock timeout/, 'profile timeout after renew')
     f.auth.agcSend = origAgc
     check(f.opt.calls.includes('keypair') && f.opt.calls.filter(c => c.endsWith('/cert')).length === 1 && f.opt.calls.filter(c => c.endsWith('/provision')).length === 2, '换证后 Profile 失败只尝试一次', f.opt.calls)
@@ -397,6 +409,124 @@ async function pickScenario(order, cancelSlot) {
     f.meta.signing_online_version = newId
     const r = f.restart(); await r.get('D1')
     check(f.files.get(on + 'cert.cer') === 'new cert.cer' && f.files.get(on + 'profile.p7b') === 'new profile.p7b' && !f.files.has(on + 'commit.journal') && f.meta.signing_cert_id === 'cert-B' && r.svc.profileExpiresAt() === future, '崩溃于指针切换后：启动恢复前滚镜像并同步元数据', { cert: f.files.get(on + 'cert.cer'), certId: f.meta.signing_cert_id })
+  }
+  {
+    const f = makeFixture()
+    await f.get()
+    const ver = f.meta.signing_online_version
+    const metaPath = on+'versions/'+ver+'/meta.txt'
+    check(/candidatePolicy=1/.test(f.files.get(metaPath)) &&
+      /profileSha256=[a-f0-9]{64}/.test(f.files.get(metaPath)) &&
+      /certificateSha256=[a-f0-9]{64}/.test(f.files.get(metaPath)), '新在线候选持久化可信验证摘要')
+    const oldProfile = f.files.get(on+'profile.p7b')
+    f.login('B')
+    f.transport.verifyCandidate = async () => { throw Error('synthetic CMS signature invalid') }
+    await rejects(f.get(), /CMS signature invalid/, '可信链拒绝候选')
+    check(f.meta.signing_online_version === ver && f.files.get(on+'profile.p7b') === oldProfile,
+      '候选可信链失败不切换生效材料')
+  }
+  {
+    const f = makeFixture()
+    delete f.transport.verifyCandidate
+    await rejects(f.get(), /原生校验模块不可用/, '原生校验模块缺失')
+    check(!f.meta.signing_online_version, '新候选无原生可信校验时不生效')
+  }
+  {
+    const f = makeFixture(); await f.get()
+    let installs=0
+    f.transport.signHap = async () => { f.transport.udid = async () => 'D2'; return 'ok' }
+    f.transport.install = async () => { installs++; return 'ok' }
+    await rejects(f.svc.signAndInstall('/dev','phone','/input.hap','input.hap',()=>{}), /目标设备/, '签名后设备变更')
+    check(installs===0,'签名后连接设备变更不进入安装')
+  }
+  {
+    const f = makeFixture(); await f.get()
+    let installs=0
+    f.transport.signHap = async () => { f.files.set(on+'profile.p7b','tampered profile'); return 'ok' }
+    f.transport.install = async () => { installs++; return 'ok' }
+    await rejects(f.svc.signAndInstall('/dev','phone','/input.hap','input.hap',()=>{}), /材料已变化/, '签名后候选摘要变更')
+    check(installs===0,'签名后候选被替换不进入安装')
+  }
+  {
+    const f = makeFixture(); f.opt.timeout = true;
+    await rejects(f.get(), /mock timeout/, '首次 Profile 失败');
+    check([...f.files.keys()].some(p => p.includes('/pending-certificates/') && p.endsWith('/cert-id.txt')), '首次证书已签发且 Profile 失败保留独立证书记录');
+    f.opt.timeout = false; const r = f.restart(); await r.get();
+    check(!f.opt.calls.some(c => c.endsWith('/cert') || c === 'keypair') && f.files.get(on+'cert.cer') === 'cert-A', 'Profile 失败重启后复用已下载的同一证书，不再次发证');
+  }
+  {
+    const f = makeFixture({certError:Error('mock uncertain certificate outcome')});
+    await rejects(f.get(), /uncertain certificate outcome/, '未知证书签发结果');
+    const claimFile = [...f.files.keys()].find(p=>p.includes('/pending-certificates/')&&p.endsWith('/claim.json'));
+    const claim = JSON.parse(f.files.get(claimFile)); const r = f.restart();
+    await rejects(r.get(), /需要核对/, '证书列表不存在原记录');
+    check(f.opt.calls.some(c=>c.endsWith('/cert/list')) && !f.opt.calls.some(c=>c.endsWith('/cert') || c==='keypair'), '原证书缺失只读查询，不重复发证');
+    f.opt.certList=[{id:'cert-A',certName:claim.name,certType:1,certDownloadUrl:'cert-A'}];
+    await r.get();
+    check(!f.opt.calls.some(c=>c.endsWith('/cert') || c==='keypair') && f.files.get(on+'cert.cer')==='cert-A', '唯一同名调试证书恢复后继续申请 Profile，未重新发证');
+  }
+  {
+    const f=makeFixture(); await f.get();
+    check(f.opt.calls.some(c=>c.includes('/device/list')) && !f.opt.calls.some(c=>c.endsWith('/device')), '已登记设备仅查询，不再次登记');
+  }
+  {
+    const f=makeFixture(); f.auth.agcSend=async (m,url)=>{f.opt.calls.push(url); return JSON.stringify({deviceList:[{id:1,udid:'D1'},{id:2,udid:'D1'}]})};
+    await rejects(f.get(), /记录不唯一/, '重复设备 ID');
+    check(!f.opt.calls.some(c=>c.endsWith('/device') || c.endsWith('/cert')), '重复目标记录失败关闭，不登记不发证');
+  }
+  {
+    const f=makeFixture(); f.opt.certList=[1,2,3].map(id=>({id:String(id),certName:'existing-'+id,certType:1}));
+    await rejects(f.get(), /名额已满/, '三张调试证书已满');
+    check(!f.opt.calls.some(c=>c.endsWith('/cert')||c==='keypair') && ![...f.files.keys()].some(p=>p.includes('/pending-certificates/')), '满额不生成申请记录或新的密钥，也不发证');
+  }
+  {
+    const f=makeFixture({mode:'oauth'}); Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'}); f.opt.timeout=true;
+    await rejects(f.get(), /mock timeout/, 'OAuth Profile 首次失败');
+    f.opt.timeout=false; const r=f.restart(); Object.assign(r.auth,{teamOwner:r.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
+    await r.get();
+    check(!f.opt.calls.some(c=>c.endsWith('/cert')||c==='keypair'), '独立 OAuth 会话变更但已确认同一团队时只复用原证书、重验 Profile');
+  }
+  {
+    const f=makeFixture(); f.opt.certList=[{id:'1',certName:'unknown-type'}];
+    await rejects(f.get(), /不完整/, '云证书列表缺失明确类型');
+    check(!f.opt.calls.some(c=>c.endsWith('/cert')||c==='keypair'), '缺失类型不误判可申请名额，不新发证');
+  }
+  {
+    const f=makeFixture(); await f.get(); let signs=0, installs=0;
+    f.transport.signHap=async()=>{signs++}; f.transport.install=async()=>{installs++;return 'ok'};
+    const first=await f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online');
+    check(/^[a-f0-9]{64}$/.test(first.inputSha256) && /^[a-f0-9]{64}$/.test(first.sourceBinding), '新历史返回真实原包 SHA256 与非令牌账号来源绑定');
+    const counts=[signs,installs,f.opt.calls.length];
+    f.files.set('/input.hap','different package bytes but identical bundle');
+    await rejects(f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online',first.deviceId,first.bundleName,undefined,first.inputSha256,first.sourceBinding),/原 HAP 已变化/,'历史原包同名同包名但字节替换');
+    check(signs===counts[0]&&installs===counts[1]&&f.opt.calls.length===counts[2], '原包摘要不符先于云申请、签名与安装失败关闭');
+  }
+  {
+    const f=makeFixture(); await f.get(); let signs=0,installs=0;
+    f.transport.signHap=async()=>{signs++};f.transport.install=async()=>{installs++;return 'ok'};
+    const first=await f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online');
+    f.login('B');const cloud=f.opt.calls.length;
+    await rejects(f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online',first.deviceId,first.bundleName,undefined,first.inputSha256,first.sourceBinding),/账号与安装记录不一致/,'历史账号发生变化');
+    check(signs===1&&installs===1&&cloud===f.opt.calls.length,'历史账号不符不向新账号申请也不签装');
+  }
+  {
+    const f=makeFixture({mode:'imported'});let installs=0;
+    f.transport.signHap=async()=>{f.files.set('/input.hap','changed during signer await')};
+    f.transport.install=async()=>{installs++;return 'ok'};
+    await rejects(f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'imported'),/原 HAP 已变化/,'签名期间输入替换');
+    check(installs===0,'导入签名路径签后再次验原包摘要，禁止安装替换产物');
+  }
+  {
+    const f=makeFixture();const cloud=f.opt.calls.length;
+    await rejects(f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online','a'.repeat(64),'com.example.demo'),/旧记录缺少/,'旧历史绕过 UI 直接续签');
+    check(f.opt.calls.length===cloud,'旧历史缺摘要账号绑定：服务层零云/签装');
+  }
+  {
+    const f=makeFixture({mode:'oauth'});Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
+    const before=await f.svc.historySourceBinding(false);
+    f.auth.token={accessToken:'other-synthetic-token',expiresAt:future};Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
+    check(await f.svc.historySourceBinding(false)===before,'已确认同一团队的OAuth新会话保持稳定历史绑定，不以令牌/会话为记录身份');
+    f.auth.teamId='456';check(await f.svc.historySourceBinding(false)!==before,'不同已确认团队产生不同历史绑定');
   }
   console.log(JSON.stringify({ total, failed }))
   if (failed) process.exitCode = 1

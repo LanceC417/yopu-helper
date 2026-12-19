@@ -1,6 +1,7 @@
 package com.yopu.helper.service
 
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.IOException
 
@@ -76,6 +77,10 @@ data class VersionMeta(
     val verified: Boolean,
     val principal: String,
     val appId: String,
+    // Optional additions preserve format-1 legacy import/cache semantics.
+    val candidatePolicy: Int = 0,
+    val approvedAcls: List<String> = emptyList(),
+    val profileSha256: String = "",
 ) {
     fun toJson(): String = JSONObject()
         .put("format", 1)
@@ -87,6 +92,9 @@ data class VersionMeta(
         .put("verified", verified)
         .put("principal", principal)
         .put("appId", appId)
+        .put("candidatePolicy", candidatePolicy)
+        .put("approvedAcls", JSONArray(approvedAcls))
+        .put("profileSha256", profileSha256)
         .toString()
 
     companion object {
@@ -102,6 +110,11 @@ data class VersionMeta(
                 verified = parsed.optBoolean("verified", false),
                 principal = parsed.optString("principal", ""),
                 appId = parsed.optString("appId", ""),
+                candidatePolicy = if (parsed.has("candidatePolicy")) parsed.getInt("candidatePolicy") else 0,
+                approvedAcls = parsed.optJSONArray("approvedAcls")?.let { a ->
+                    (0 until a.length()).map { a.getString(it) }
+                } ?: emptyList(),
+                profileSha256 = parsed.optString("profileSha256", ""),
             )
         }
     }
@@ -147,6 +160,7 @@ class MaterialVersions(
     private val now: () -> Long = { System.currentTimeMillis() / 1000L },
 ) {
     private val rootDir: File = root
+    internal val pendingCertificateDir = File(root, "pending-certificates")
     private val versionsDir = File(root, "versions")
     private val stagingDir = File(root, "staging")
     private val pointerFile = File(root, "current")

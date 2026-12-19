@@ -19,6 +19,7 @@ class HelperViewModel : ViewModel() {
     val hapFileState = mutableStateOf<File?>(null)
     val hapInfoState = mutableStateOf<HapInfo?>(null)
     val busyState = mutableStateOf(false)
+    val installationStageState = mutableStateOf(InstallationStage.IDLE)
     val errorState = mutableStateOf<String?>(null)
     val messageState = mutableStateOf<String?>(null)
     val installedState = mutableStateOf(false)
@@ -40,6 +41,7 @@ class HelperViewModel : ViewModel() {
         deviceState.value = found
         confirmedAddressState.value = input.trim()
         installedState.value = false
+        installationStageState.value = InstallationStage.IDLE
     }
 
     /** 输入偏离已确认地址时立即撤销安装资格并清除旧成功状态；已选 HAP 保留。 */
@@ -56,6 +58,7 @@ class HelperViewModel : ViewModel() {
         deviceState.value = null
         confirmedAddressState.value = ""
         installedState.value = false
+        installationStageState.value = InstallationStage.IDLE
     }
 
     fun appendLog(line: String) {

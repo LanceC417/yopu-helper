@@ -21,7 +21,10 @@ private class FakeGateway(
     val downloadCalls = mutableListOf<Pair<String, String>>()
     override suspend fun send(method: String, path: String, body: String?): String {
         sendCalls.add(Triple(method, path, body))
-        return sendHandler(method, path, body)
+        val response=sendHandler(method,path,body)
+        // Default synthetic official read endpoint; tests with explicit malformed
+        // responses use other JSON so they still fail closed.
+        return if(path=="/publish/v3/cert/list" && response=="{}") "{\"ret\":{\"code\":0},\"certList\":[]}" else response
     }
     override suspend fun download(url: String, label: String): ByteArray {
         downloadCalls.add(url to label)
@@ -46,6 +49,17 @@ private class FakeCrypto(
     val importCalls = mutableListOf<String>()
     val expiryCalls = mutableListOf<String>()
     val verifyCalls = mutableListOf<Pair<String, String>>()
+    val candidateCalls = mutableListOf<Triple<String, String, List<String>>>()
+    var candidateFailure: Exception? = null
+    override suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+        bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof {
+        candidateCalls.add(Triple(bundleName, udid, approvedAcls.toList()))
+        candidateFailure?.let { throw it }
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(File(profilePath).readBytes())
+            .joinToString("") { "%02x".format(it) }
+        return CandidateProfileProof(expiryValue, expiryValue + 1000, hash, "1".repeat(64))
+    }
+
     override suspend fun verifyMaterial(keyPath: String, certPath: String) {
         verifyCalls.add(keyPath to certPath)
         verifyHandler(keyPath, certPath)
@@ -123,6 +137,139 @@ class MaterialProvisionerTest {
 
     private fun inputs(principal: String = "sa:KEY-1", appId: String = "1001", udid: String = "UDID-1", bundle: String = "com.example.demo") =
         ProvisionInputs(principal, appId, udid, bundle, "Pixel", forceRefresh = false)
+
+    @Test
+    fun `full official debug certificate quota stops before key claim or issuance and known device is not registered twice`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        gateway.sendHandler={_,path,_->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert/list" -> JSONObject().put("ret",JSONObject().put("code",0)).put("certList",JSONArray().apply {
+                repeat(3) {put(JSONObject().put("id","DEBUG-$it").put("certName","existing-$it").put("certType",1))}
+            }).toString()
+            else -> error("unexpected mutation")
+        }}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        assertEquals(0,crypto.keypairCalls.size)
+        assertEquals(0,gateway.sendCalls.count{it.second=="/publish/v3/cert" || it.second=="/publish/v2/device"})
+        assertTrue(!File(temp.root,"signing/online/pending-certificates/active.json").exists())
+    }
+
+    @Test
+    fun `malformed certificate quota records stop rather than treating quota as empty`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        gateway.sendHandler={_,path,_->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert/list" -> "{\"ret\":{\"code\":0},\"certList\":[{\"id\":\"ambiguous\",\"certName\":\"existing\",\"certType\":2}]}"
+            else -> error("unexpected mutation")
+        }}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        assertEquals(0,crypto.keypairCalls.size)
+        assertEquals(0,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+    }
+
+    @Test
+    fun `profile failure retains certificate and key and resumes after process restart without another issuance`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        var fail=true
+        gateway.sendHandler={ _,path,_ -> when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert" -> certOk()
+            path=="/publish/v3/provision" -> if(fail) error("synthetic profile timeout") else profileOk()
+            else -> "{}"
+        } }
+        gateway.downloadHandler={_,_->"BYTES".toByteArray()}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        val pending=File(temp.root,"signing/online/pending-certificates")
+        assertTrue(File(pending,"active.json").isFile)
+        val before=pending.walkTopDown().filter{it.isFile && it.name==VERSION_KEY_NAME}.map{it.readText()}.toList()
+        assertEquals(listOf("KEY"),before)
+        // Ordinary clearing/staging cleanup must never discard issuance evidence.
+        MaterialVersions(File(temp.root,"signing/online")).clear()
+        fail=false
+        val ref=harness(gateway,crypto).provisionOnline(inputs())
+        assertEquals("CERT-1",ref.meta.certId)
+        assertEquals(1,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+        assertEquals(1,crypto.keypairCalls.size)
+        assertTrue(!File(pending,"active.json").exists())
+    }
+
+    @Test
+    fun `ambiguous certificate POST reconciles unique exact official name and key without reissuing`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        var name=""
+        gateway.sendHandler={_,path,body->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert" -> {name=JSONObject(body!!).getString("certName");error("synthetic lost response")}
+            path=="/publish/v3/cert/list" -> {
+                assertEquals(1,JSONObject(body!!).getInt("certType"))
+                if(name.isEmpty()) "{\"ret\":{\"code\":0},\"certList\":[]}" else JSONObject().put("ret",JSONObject().put("code",0)).put("certList",JSONArray().put(JSONObject().put("id","CERT-RECOVERED").put("certName",name).put("certType",1).put("certDownloadUrl","https://x/cert"))).toString()
+            }
+            path=="/publish/v3/provision" -> profileOk()
+            else -> "{}"
+        }}
+        gateway.downloadHandler={_,_->"BYTES".toByteArray()}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        val ref=harness(gateway,crypto).provisionOnline(inputs())
+        assertEquals("CERT-RECOVERED",ref.meta.certId)
+        assertEquals(1,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+        assertEquals(2,gateway.sendCalls.count{it.second=="/publish/v3/cert/list"})
+        assertEquals(1,crypto.keypairCalls.size)
+    }
+
+    @Test
+    fun `ambiguous issuance missing or duplicate official match never creates another certificate`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        var name="";var duplicate=false
+        gateway.sendHandler={_,path,body->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert" -> {name=JSONObject(body!!).getString("certName");error("lost response")}
+            path=="/publish/v3/cert/list" -> JSONObject().put("ret",JSONObject().put("code",0)).put("certList",JSONArray().apply {
+                if(duplicate) repeat(2){put(JSONObject().put("id","C$it").put("certName",name).put("certType",1))}
+            }).toString()
+            else -> "{}"
+        }}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        repeat(2) {duplicate=it==1;assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)}
+        assertEquals(1,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+        assertEquals(0,gateway.sendCalls.count{it.second=="/publish/v3/provision"})
+        assertEquals(1,crypto.keypairCalls.size)
+    }
+
+    @Test
+    fun `pending mismatch or tampered key stops before network and preserves existing evidence`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future)
+        gateway.sendHandler={_,path,_->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert" -> error("lost response")
+            else -> "{}"
+        }}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        var calls=gateway.sendCalls.size
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs(bundle="com.other.app"))}.isFailure)
+        assertEquals(calls,gateway.sendCalls.size)
+        val key=File(temp.root,"signing/online/pending-certificates").walkTopDown().first{it.name==VERSION_KEY_NAME}
+        key.writeText("ALTERED")
+        calls=gateway.sendCalls.count{it.second=="/publish/v3/cert"}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        assertEquals(calls,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+    }
+
+    @Test
+    fun `reconciled same name but wrong certificate key never requests Profile`() = runBlocking {
+        val gateway=FakeGateway();val crypto=FakeCrypto(expiryValue=future);var name=""
+        gateway.sendHandler={_,path,body->when {
+            path.startsWith("/publish/v2/device/list") -> deviceList("UDID-1")
+            path=="/publish/v3/cert" -> {name=JSONObject(body!!).getString("certName");error("lost response")}
+            path=="/publish/v3/cert/list" -> if(name.isEmpty()) "{\"ret\":{\"code\":0},\"certList\":[]}" else JSONObject().put("ret",JSONObject().put("code",0)).put("certList",JSONArray().put(JSONObject().put("id","WRONG-KEY").put("certName",name).put("certType",1).put("certDownloadUrl","https://x/cert"))).toString()
+            else -> "{}"
+        }}
+        gateway.downloadHandler={_,_->"WRONG-CERT".toByteArray()}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        crypto.verifyHandler={_,_->error("synthetic native key mismatch")}
+        assertTrue(runCatching{harness(gateway,crypto).provisionOnline(inputs())}.isFailure)
+        assertEquals(1,gateway.sendCalls.count{it.second=="/publish/v3/cert"})
+        assertEquals(0,gateway.sendCalls.count{it.second=="/publish/v3/provision"})
+    }
 
     @Test
     fun `missing appId performs zero remote writes and zero keygens`() {
@@ -553,7 +700,7 @@ class MaterialProvisionerTest {
         )
         val normal = onlineHandler("UDID-1")
         gateway.sendHandler = { method, path, body ->
-            if (path == "/publish/v2/device") {
+            if (path.startsWith("/publish/v2/device/list")) {
                 // 模拟首个 AGC 请求触发 refresh：新 token 到期时间/值不同，同一会话标识保留。
                 currentPrincipal = sessionPrincipal(OAuthSessionPolicy.sessionAfterRefresh(firstSession))
             }
@@ -572,4 +719,50 @@ class MaterialProvisionerTest {
         assertEquals(keygensAfterFirst, crypto.keypairCalls.size)
         assertEquals(1, crypto.keypairCalls.size)
     }
+    @Test
+    fun `native candidate rejection keeps last published materials and does not retry certificate`() = runBlocking {
+        val gateway = FakeGateway(sendHandler = onlineHandler("UDID-1"), downloadHandler = { _, _ -> "PROFILE".toByteArray() })
+        val crypto = FakeCrypto(expiryValue = future)
+        val versions = MaterialVersions(File(temp.root, "candidate-online")) { now }
+        val engine = MaterialProvisioner(versions, "online", gateway, crypto, FakeMeta(), { now }, { "sa:KEY-1" to "1001" })
+        val first = engine.provisionOnline(inputs())
+        assertEquals(1, first.meta.candidatePolicy)
+        val certificatePosts = gateway.sendCalls.count { it.second == "/publish/v3/cert" }
+        crypto.candidateFailure = HdcException("Profile verification: CMS signature invalid")
+        assertThrows(HdcException::class.java) { runBlocking { engine.provisionOnline(inputs().copy(forceRefresh = true)) } }
+        assertEquals(first.versionId, versions.current()!!.versionId)
+        assertEquals(certificatePosts, gateway.sendCalls.count { it.second == "/publish/v3/cert" })
+        assertEquals(first.meta.profileSha256, versions.current()!!.meta.profileSha256)
+    }
+
+    @Test
+    fun `approved ACL request is frozen before network and native proof binds exact bundle device`() = runBlocking {
+        val acls = mutableListOf("ohos.permission.TEST")
+        val gateway = FakeGateway(downloadHandler = { _, _ -> "PROFILE".toByteArray() })
+        val base = onlineHandler("UDID-1")
+        gateway.sendHandler = { method, path, body ->
+            if (path.startsWith("/publish/v2/device/list")) acls.add("ohos.permission.UNAPPROVED")
+            base(method, path, body)
+        }
+        val crypto = FakeCrypto(expiryValue = future)
+        val ref = harness(gateway, crypto).provisionOnline(inputs().copy(approvedAcls = acls))
+        assertEquals(listOf("ohos.permission.TEST"), ref.meta.approvedAcls)
+        assertEquals(Triple("com.example.demo", "UDID-1", listOf("ohos.permission.TEST")), crypto.candidateCalls.single())
+        val body = JSONObject(gateway.sendCalls.first { it.second == "/publish/v3/provision" }.third!!)
+        assertEquals(1, body.getJSONArray("deviceIdList").length())
+        assertEquals("ohos.permission.TEST", body.getJSONArray("aclPermissionList").getString(0))
+        assertEquals(1, body.getJSONArray("aclPermissionList").length())
+    }
+
+    @Test
+    fun `offline import remains legacy and never uses strict single device candidate verifier`() = runBlocking {
+        val crypto = FakeCrypto(expiryValue = future)
+        crypto.candidateFailure = HdcException("must not run for legacy import")
+        val p12 = temp.newFile("legacy.p12").apply { writeText("P12") }
+        val profile = temp.newFile("legacy-multi-device.p7b").apply { writeText("legacy multi device profile") }
+        val ref = harness(crypto = crypto).importOffline(p12.path,"pw",profile.path,"owner")
+        assertEquals(0,ref.meta.candidatePolicy)
+        assertTrue(crypto.candidateCalls.isEmpty())
+    }
+
 }

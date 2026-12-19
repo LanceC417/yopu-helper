@@ -66,6 +66,7 @@ class Round3RegressionTest {
                 JSONObject().put("deviceList", org.json.JSONArray().put(JSONObject().put("id", "DEV-1").put("udid", "UDID-1234567890"))).toString()
             }
             path == "/publish/v2/device" -> { deviceRegistrations++; "{}" }
+            path == "/publish/v3/cert/list" -> "{\"ret\":{\"code\":0},\"certList\":[]}"
             path == "/publish/v3/cert" -> {
                 certRequests++
                 certSerial++
@@ -94,6 +95,13 @@ class Round3RegressionTest {
         var verifyCalls = 0
         var expiryCalls = 0
         var rejectVerify = false
+        var deviceUdid = "UDID-1234567890"
+        var bundleName = "com.example.app"
+        var candidateVerifyCalls = 0
+        var failCandidateAtCall = 0
+        var afterSign: (String, String) -> Unit = { _, _ -> }
+        var lastSignedPath: String? = null
+
         var onlineProfileExpiry: Long
             get() = FakeAuth.onlineProfileExpiry
             set(value) { FakeAuth.onlineProfileExpiry = value }
@@ -103,7 +111,7 @@ class Round3RegressionTest {
         override suspend fun connect(address: String) = DeviceInfo(address, "Pixel")
         override suspend fun install(target: String, hapPath: String): String { installCalls++; return "INSTALLED" }
         override suspend fun disconnect() {}
-        override suspend fun udid(target: String): String = "UDID-1234567890"
+        override suspend fun udid(target: String): String = deviceUdid
         override suspend fun generateKeypair(keyPath: String, csrPath: String): String {
             keypairCalls++
             val id = keypairCalls
@@ -119,9 +127,11 @@ class Round3RegressionTest {
             signedProfiles += File(profilePath).readText()
             File(outputHap).parentFile?.mkdirs()
             File(outputHap).writeText("SIGNED")
+            lastSignedPath = outputHap
+            afterSign(certPath,profilePath)
             return "signed"
         }
-        override suspend fun hapBundleName(hapPath: String): String = "com.example.app"
+        override suspend fun hapBundleName(hapPath: String): String = bundleName
         override suspend fun importP12(p12Path: String, password: String, keyOut: String, certOut: String) {
             File(keyOut).parentFile?.mkdirs()
             File(keyOut).writeText("IMPORTED-KEY")
@@ -140,6 +150,16 @@ class Round3RegressionTest {
             if (rejectVerify || File(keyPath).readText() == "BAD-KEY" || File(certPath).readText() == "BAD-CERT") {
                 throw HdcException("签名材料校验失败。")
             }
+        }
+        override suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+            bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof {
+            candidateVerifyCalls++
+            if (candidateVerifyCalls == failCandidateAtCall) throw HdcException("mock native CMS verification failed")
+            val text = File(profilePath).readText()
+            val expiry = text.removePrefix("EXPIRY:").toLong()
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(File(profilePath).readBytes())
+                .joinToString("") { "%02x".format(it) }
+            return CandidateProfileProof(expiry, expiry + 1000, hash, "1".repeat(64))
         }
         override suspend fun serviceAccountJwt(credentialJson: String): String = "jwt"
         override fun oauthStart(port: Int, callbackPath: String, expectedState: String) {}
@@ -211,6 +231,61 @@ class Round3RegressionTest {
     }
 
     private fun errorOf(block: suspend () -> Any?): Throwable? = runBlocking { runCatching { block() }.exceptionOrNull() }
+
+    @Test
+    fun publicRenewEntryRejectsChangedOriginalOrAuthorizationBeforeCloudOrInstall() = runBlocking {
+        val root=root("renew-input-binding");val auth=FakeAuth();val ts=FakeTransport()
+        FakeAuth.onlineProfileExpiry=now+lifetime
+        val service=SigningService(root,ts,auth,{now})
+        val hap=File(root,"original.hap").apply{writeText("ORIGINAL-HAP")}
+        val first=service.signAndInstall("D1","Pixel",hap.absolutePath,hap.name){_,_->}
+        assertTrue(first.inputSha256.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(first.principalSha256.matches(Regex("[a-f0-9]{64}")))
+        val certPosts=auth.certRequests;val profilePosts=auth.profileRequests
+        hap.writeText("DIFFERENT-HAP")
+        assertNotNull(runCatching {
+            service.signAndInstall("D1","Pixel",hap.absolutePath,hap.name,expectedInputSha256=first.inputSha256,expectedPrincipalSha256=first.principalSha256){_,_->}
+        }.exceptionOrNull())
+        hap.writeText("ORIGINAL-HAP");auth.saKeyId="OTHER-KEY"
+        assertNotNull(runCatching {
+            service.signAndInstall("D1","Pixel",hap.absolutePath,hap.name,expectedInputSha256=first.inputSha256,expectedPrincipalSha256=first.principalSha256){_,_->}
+        }.exceptionOrNull())
+        assertEquals(certPosts,auth.certRequests);assertEquals(profilePosts,auth.profileRequests)
+        assertEquals(1,ts.signCalls);assertEquals(1,ts.installCalls)
+        assertTrue(File(root,"install-inputs").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun publicInstallEntryReportsSafeOrderedStagesAndNeverFinishesOnNativeRejection() = runBlocking {
+        for (reject in listOf(false, true)) {
+            val root = root("stage-" + reject)
+            val auth = FakeAuth()
+            val ts = FakeTransport()
+            val service = SigningService(root, ts, auth, { now })
+            importProfile(service, root, "EXPIRY:${now + lifetime}")
+            val hap = File(root, "public-input.hap").apply { writeText("HAP") }
+            val events = mutableListOf<String>()
+            ts.rejectVerify = reject
+            val failure = runCatching {
+                service.signAndInstall("D1", "Pixel", hap.absolutePath, hap.name) { event, detail ->
+                    if (event in setOf("verifying_materials", "installing", "installed")) assertEquals("", detail)
+                    events.add(event)
+                }
+            }.exceptionOrNull()
+            if (reject) {
+                assertNotNull(failure)
+                assertFalse(events.contains("installing"));assertFalse(events.contains("installed"))
+                assertEquals(0,ts.installCalls)
+            } else {
+                assertNull(failure)
+                assertTrue(events.indexOf("parsing_bundle") < events.indexOf("verifying_materials"))
+                assertTrue(events.indexOf("verifying_materials") < events.indexOf("signing"))
+                assertTrue(events.indexOf("signed") < events.indexOf("installing"))
+                assertTrue(events.indexOf("installing") < events.indexOf("installed"))
+                assertEquals(1,ts.installCalls)
+            }
+        }
+    }
 
     @Test
     fun legacyImportedIsMigratedBeforeFirstReadAndPreservesSourceAndExpiry() = runBlocking {
@@ -983,4 +1058,67 @@ class Round3RegressionTest {
         assertEquals(beforeVersion, snapshot(requireNotNull(importedStore(root).current())))
         assertEquals(1, importedStore(root).versionCount())
     }
+    @Test
+    fun candidateNativeProofIsRevalidatedAfterSignBeforeInstall() = runBlocking {
+        val root = root("candidate-post-sign-success")
+        val auth=FakeAuth();val ts=FakeTransport();ts.onlineProfileExpiry=now+lifetime
+        val service=SigningService(root,ts,auth,{now})
+        sign(service)
+        assertEquals(1,ts.signCalls);assertEquals(1,ts.installCalls)
+        assertEquals(3,ts.candidateVerifyCalls) // commit, pre-sign, post-sign
+    }
+
+    @Test
+    fun changedAccountAppDeviceOrOutputBundleAfterSignNeverInstalls() = runBlocking {
+        for (changed in listOf("account","app","device","bundle")) {
+            val root=root("candidate-post-sign-$changed")
+            val auth=FakeAuth();val ts=FakeTransport();ts.onlineProfileExpiry=now+lifetime
+            ts.afterSign={_,_-> when(changed) {
+                "account" -> auth.saKeyId="CHANGED-KEY"
+                "app" -> auth.appId="2002"
+                "device" -> ts.deviceUdid="CHANGED-DEVICE"
+                "bundle" -> ts.bundleName="com.example.other"
+            } }
+            val service=SigningService(root,ts,auth,{now})
+            assertNotNull(errorOf {sign(service)})
+            assertEquals(1,ts.signCalls);assertEquals(0,ts.installCalls)
+            assertFalse(File(requireNotNull(ts.lastSignedPath)).exists())
+            assertNotNull(onlineStore(root).current())
+        }
+    }
+
+    @Test
+    fun changedCandidateCertificateOrProfileAfterSignNeverInstalls() = runBlocking {
+        for(changed in listOf("cert","profile")) {
+            val root=root("candidate-post-sign-$changed")
+            val auth=FakeAuth();val ts=FakeTransport();ts.onlineProfileExpiry=now+lifetime
+            ts.afterSign={cert,profile->File(if(changed=="cert") cert else profile).appendText("changed")}
+            val service=SigningService(root,ts,auth,{now})
+            assertNotNull(errorOf {sign(service)})
+            assertEquals(1,ts.signCalls);assertEquals(0,ts.installCalls)
+            assertFalse(File(requireNotNull(ts.lastSignedPath)).exists())
+        }
+    }
+
+    @Test
+    fun nativePostSignRejectionNeverInstallsAndDoesNotDeleteCandidateMaterials() = runBlocking {
+        val root=root("candidate-post-sign-native-reject")
+        val auth=FakeAuth();val ts=FakeTransport();ts.onlineProfileExpiry=now+lifetime;ts.failCandidateAtCall=3
+        val service=SigningService(root,ts,auth,{now})
+        assertNotNull(errorOf {sign(service)})
+        assertEquals(1,ts.signCalls);assertEquals(0,ts.installCalls)
+        assertNotNull(onlineStore(root).current())
+        assertFalse(File(requireNotNull(ts.lastSignedPath)).exists())
+    }
+
+    @Test
+    fun legacyImportedMultiDeviceContractDoesNotInvokeNewCandidatePostSignGate() = runBlocking {
+        val root=root("candidate-legacy-no-new-gate")
+        val auth=FakeAuth();val ts=FakeTransport()
+        val service=SigningService(root,ts,auth,{now})
+        importProfile(service,root,"EXPIRY:${now+lifetime}")
+        sign(service)
+        assertEquals(0,ts.candidateVerifyCalls);assertEquals(1,ts.installCalls)
+    }
+
 }

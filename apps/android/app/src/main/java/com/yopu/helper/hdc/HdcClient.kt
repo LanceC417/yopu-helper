@@ -1,6 +1,8 @@
 package com.yopu.helper.hdc
 
 import android.content.Context
+import com.yopu.helper.service.CandidateProfileProof
+import org.json.JSONArray
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,6 +46,12 @@ interface HdcClient {
     /** 仅比较公钥，不输出私钥内容；失败抛出 HdcException。 */
     suspend fun verifyMaterial(keyPath: String, certPath: String)
 
+    /** New online candidates only; unavailable backends fail closed. */
+    suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+        bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof {
+        throw HdcException("原生候选验证不可用。")
+    }
+
     suspend fun serviceAccountJwt(credentialJson: String): String
 
     fun oauthStart(port: Int, callbackPath: String, expectedState: String)
@@ -85,6 +93,10 @@ object NativeHdc {
 
     external fun verifyMaterial(keyPath: String, certPath: String): String
 
+    external fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+        bundleName: String, udid: String, approvedAclsJson: String): String
+
+
     external fun serviceAccountJwt(credentialJson: String): String
 
     external fun oauthStart(port: Int, callbackPath: String, expectedState: String)
@@ -92,11 +104,14 @@ object NativeHdc {
     external fun oauthPoll(): String
 
     external fun oauthStop(): Int
+
+
 }
 
 class NativeHdcClient(context: Context) : HdcClient {
     private val keyRoot = context.applicationContext.filesDir.absolutePath
     private val mutex = Mutex()
+
 
     override val available: Boolean = runCatching { NativeHdc }.isSuccess
 
@@ -179,6 +194,15 @@ class NativeHdcClient(context: Context) : HdcClient {
         }
     }
 
+    override suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+        bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                CandidateProfileProof.fromNativeJson(NativeHdc.verifyCandidate(keyPath, certPath,
+                    profilePath, bundleName, udid, JSONArray(approvedAcls).toString()))
+            }
+        }
+
     override suspend fun serviceAccountJwt(credentialJson: String): String =
         withContext(Dispatchers.IO) {
             mutex.withLock {
@@ -195,4 +219,5 @@ class NativeHdcClient(context: Context) : HdcClient {
     override fun oauthStop() {
         runCatching { NativeHdc.oauthStop() }
     }
+
 }

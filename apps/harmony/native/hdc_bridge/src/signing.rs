@@ -10,7 +10,7 @@
 use base64::Engine;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
-use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey};
+use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
 use p256::SecretKey;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -1600,6 +1600,16 @@ fn verify_material_binding(certs: &[CertInfo], secret: &SecretKey) -> Result<(),
         return Err("私钥与签名证书公钥不匹配".into());
     }
     Ok(())
+}
+
+/// SHA-256 of the full DER SubjectPublicKeyInfo derived from a local signing key.
+/// Used only for binding a newly downloaded candidate certificate to that key.
+/// No private key bytes or credential metadata are returned.
+pub fn signing_key_spki_sha256(key_path: &str) -> Result<String, String> {
+    let secret = load_secret_key(Path::new(key_path))?;
+    let spki = secret.public_key().to_public_key_der()
+        .map_err(|_| "无法编码签名公钥".to_string())?;
+    Ok(format!("{:x}", Sha256::digest(spki.as_bytes())))
 }
 
 /// 供 JNI 在申请 Profile / 切换生效版本前检查候选材料；不输出或记录任何私钥内容。

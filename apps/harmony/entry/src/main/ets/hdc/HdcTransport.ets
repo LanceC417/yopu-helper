@@ -14,7 +14,15 @@ import {
   signHap,
   udid,
   verifyMaterial as nativeVerifyMaterial,
+  verifyCandidate as nativeVerifyCandidate,
 } from 'libyopu_hdc.so';
+
+export interface VerifiedCandidateReceipt {
+  expiresAt: number;
+  certificateNotAfter: number;
+  profileSha256: string;
+  certificateSha256: string;
+}
 
 export interface HdcTransport {
   readonly available: boolean;
@@ -40,6 +48,10 @@ export interface HdcTransport {
   profileExpiry(profilePath: string): Promise<number>;
 
   verifyMaterial?(keyPath: string, certPath: string): Promise<void>;
+
+  verifyCandidate?(keyPath: string, certPath: string, profilePath: string,
+    bundleName: string, udidValue: string, approvedAcls: string[]): Promise<VerifiedCandidateReceipt>;
+
 
   serviceAccountJwt(credentialJson: string): Promise<string>;
 
@@ -141,6 +153,22 @@ class NativeHdcTransport implements HdcTransport {
   async verifyMaterial(keyPath: string, certPath: string): Promise<void> {
     this.ensureAvailable();
     await nativeVerifyMaterial(keyPath, certPath);
+  }
+
+  async verifyCandidate(keyPath: string, certPath: string, profilePath: string,
+    bundleName: string, udidValue: string, approvedAcls: string[]): Promise<VerifiedCandidateReceipt> {
+    this.ensureAvailable();
+    const raw: string = await nativeVerifyCandidate(keyPath, certPath, profilePath,
+      bundleName, udidValue, JSON.stringify(approvedAcls));
+    const receipt: VerifiedCandidateReceipt = JSON.parse(raw) as VerifiedCandidateReceipt;
+    if (receipt === undefined || receipt === null ||
+      !Number.isSafeInteger(receipt.expiresAt) || !Number.isSafeInteger(receipt.certificateNotAfter) ||
+      receipt.expiresAt <= 0 || receipt.certificateNotAfter < receipt.expiresAt ||
+      !/^[a-f0-9]{64}$/.test(receipt.profileSha256) ||
+      !/^[a-f0-9]{64}$/.test(receipt.certificateSha256)) {
+      throw new Error('候选签名校验回执无效。');
+    }
+    return receipt;
   }
 
   async serviceAccountJwt(credentialJson: string): Promise<string> {

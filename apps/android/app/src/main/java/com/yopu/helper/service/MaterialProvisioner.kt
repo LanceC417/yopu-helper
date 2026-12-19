@@ -37,6 +37,11 @@ interface MaterialCrypto {
     suspend fun importP12(p12Path: String, password: String, keyOut: String, certOut: String)
     suspend fun profileExpiry(profilePath: String): Long
     suspend fun verifyMaterial(keyPath: String, certPath: String)
+    suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
+        bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof {
+        throw IllegalStateException("原生候选验证不可用，拒绝提交新材料。")
+    }
+
 }
 
 /** 持久化元数据（生产环境由 AuthService 的 prefs 实现，测试用内存 mock）。 */
@@ -52,6 +57,7 @@ data class ProvisionInputs(
     val bundleName: String,
     val deviceModel: String,
     val forceRefresh: Boolean,
+    val approvedAcls: List<String> = emptyList(),
 )
 
 /**
@@ -70,6 +76,8 @@ class MaterialProvisioner(
     private val onEvent: (event: String, detail: String) -> Unit = { _, _ -> },
     private val mutex: Mutex = Mutex(),
 ) {
+
+    private val pendingCertificate = PendingCertificate(versions.pendingCertificateDir)
 
     private fun cachedStateOf(ref: VersionRef): CachedState = CachedState(
         source = source,
@@ -98,34 +106,38 @@ class MaterialProvisioner(
         if (udid.isEmpty()) throw IllegalStateException("未能读取设备 UDID。")
         if (bundle.isEmpty()) throw IllegalStateException("未能解析 HAP 的 bundleName。")
         val snap = RequestSnapshot(principal, appId, udid, bundle)
+        val approvedAcls = CandidateProfilePolicy.approvedAclSnapshot(inputs.approvedAcls)
 
         val cached = versions.current()
-        if (!inputs.forceRefresh && cached != null &&
+        val aclCacheMatches = cached?.let {
+            if (it.meta.candidatePolicy == CandidateProfilePolicy.VERSION)
+                it.meta.approvedAcls.toSet() == approvedAcls.toSet()
+            else it.meta.candidatePolicy == 0 && approvedAcls.isEmpty()
+        } ?: false
+        if (!inputs.forceRefresh && cached != null && aclCacheMatches &&
             ProvisionPolicy.canReuseCache(cachedStateOf(cached), snap, now())
         ) {
             onEvent("profile_cached", "")
             return cached
         }
 
+        pendingCertificate.checkScope(snap)
         onEvent("request_device", "")
-        val device = JSONObject()
-            .put("deviceName", truncateForLog(inputs.deviceModel.trim(), 100))
-            .put("udid", udid)
-            .put("deviceType", 4)
-        val deviceBody = JSONObject().put("deviceList", JSONArray().put(device)).toString()
-        try {
-            gateway.send("POST", "/publish/v2/device", deviceBody)
-        } catch (e: AgcException) {
-            if (e.code != "204144772") throw e
+        var deviceId=findDeviceIdOrNull(udid)
+        if(deviceId==null) {
+            check(observeAuth() == (snap.principal to snap.appId)) { "注册设备前授权已变化，已停止。" }
+            val device = JSONObject().put("deviceName",truncateForLog(inputs.deviceModel.trim(),100)).put("udid",udid).put("deviceType",4)
+            try { gateway.send("POST", "/publish/v2/device",JSONObject().put("deviceList",JSONArray().put(device)).toString()) }
+            catch(e:AgcException) { if(e.code!="204144772") throw e }
+            deviceId=findDeviceIdOrNull(udid) ?: error("设备已注册但尚未在官方列表中出现，请稍后重试；不会重复发证。")
         }
-        val deviceId = findDeviceId(udid)
 
         val staging = versions.prepareStaging()
         try {
             val cachedCertId = cached?.meta?.certId.orEmpty()
             // 账号变更时不得复用旧账号的 key/cert：强制生成新密钥对，避免跨账号材料混用。
             val samePrincipal = cached != null && cached.meta.principal == snap.principal
-            val reusable = samePrincipal && cachedCertId.isNotEmpty() &&
+            val reusable = !pendingCertificate.isPending() && samePrincipal && cachedCertId.isNotEmpty() &&
                 cached.files.keyFile.isNonEmptyFile() &&
                 cached.files.csrFile.isNonEmptyFile() &&
                 cached.files.certFile.isNonEmptyFile()
@@ -134,21 +146,25 @@ class MaterialProvisioner(
                 cached.files.csrFile.copyTo(File(staging, VERSION_CSR_NAME), overwrite = true)
                 cached.files.certFile.copyTo(File(staging, VERSION_CERT_NAME), overwrite = true)
             }
-            var certId = if (reusable) cachedCertId else requestCert(staging, refreshKey = false)
+            var certId = if (reusable) cachedCertId else requestCert(staging, refreshKey = false, snap = snap)
             // 即使复用旧证书也重新核对暂存私钥与叶证书公钥；错配不得申请 Profile 或提交。
             verifyStagedBinding(staging)
-            val expires = try {
-                requestProfile(staging, certId, deviceId, snap)
+            pendingCertificate.rememberVerified(staging, certId, snap)
+            val issued = try {
+                requestProfile(staging, certId, deviceId, snap, approvedAcls)
             } catch (e: Exception) {
                 // 仅明确证书失效才换证重试一次；其余错误直接抛出，旧版不动。
                 if (ProvisionPolicy.shouldRetryWithFreshCert(cachedCertId, certId, e)) {
-                    certId = requestCert(staging, refreshKey = true)
+                    certId = requestCert(staging, refreshKey = true, snap = snap)
                     verifyStagedBinding(staging)
-                    requestProfile(staging, certId, deviceId, snap)
+                    pendingCertificate.rememberVerified(staging, certId, snap)
+                    requestProfile(staging, certId, deviceId, snap, approvedAcls)
                 } else {
                     throw e
                 }
             }
+            val expires = issued.first
+            val candidateProof = issued.second
             if (expires <= now()) throw IllegalStateException("调试 Profile 已过期，请重新申请。")
             // 提交时复核：账号或 appId 发生变化则作废本次结果，旧版不动。
             val (currentPrincipal, currentAppId) = observeAuth()
@@ -157,9 +173,12 @@ class MaterialProvisioner(
             }
             val ref = versions.commit(
                 staging,
-                VersionMeta(source, certId, bundle, udid, expires, verified = false, principal, appId),
+                VersionMeta(source, certId, bundle, udid, expires, verified = false, principal, appId,
+                    candidatePolicy = CandidateProfilePolicy.VERSION, approvedAcls = approvedAcls,
+                    profileSha256 = candidateProof.profileSha256),
                 strictBinding = true,
             )
+            pendingCertificate.complete(snap, ref)
             meta.set(META_CERT_ID, certId)
             meta.set(META_PROFILE_BUNDLE, bundle)
             meta.set(META_PROFILE_UDID, udid)
@@ -224,51 +243,72 @@ class MaterialProvisioner(
         crypto.verifyMaterial(key.absolutePath, cert.absolutePath)
     }
 
-    private suspend fun requestCert(staging: File, refreshKey: Boolean): String {
+    private suspend fun requestCert(staging: File, refreshKey: Boolean, snap: RequestSnapshot): String {
         onEvent("request_cert", "")
         val keyFile = File(staging, VERSION_KEY_NAME)
         val csrFile = File(staging, VERSION_CSR_NAME)
         val certFile = File(staging, VERSION_CERT_NAME)
-        if (refreshKey) {
-            keyFile.delete()
-            csrFile.delete()
-            certFile.delete()
-        }
-        var csr: String
-        if (!keyFile.exists() || !csrFile.exists()) {
-            csr = crypto.generateKeypair(keyFile.absolutePath, csrFile.absolutePath)
-        } else {
-            csr = runCatching { csrFile.readText().trim() }.getOrDefault("")
-            if (csr.isEmpty()) {
-                csrFile.delete()
-                csr = crypto.generateKeypair(keyFile.absolutePath, csrFile.absolutePath)
+        val info: JSONObject
+        if (pendingCertificate.isPending()) {
+            val restored = pendingCertificate.restore(staging, snap)
+            if (restored.certId != null) {
+                verifyStagedBinding(staging)
+                return restored.certId
             }
+            // Official read-only certificate-list API, never another issuance POST.
+            val list=queryDebugCertificates()
+            val matches=list.filter { it.getString("certName")==restored.certName }
+            check(matches.size==1) { "上次证书申请结果待核对，官方列表未返回唯一同名调试证书；不会重复发证。请在华为控制台核对后处理。" }
+            info=matches.single()
+        } else {
+            check(observeAuth() == (snap.principal to snap.appId)) { "申请证书前授权已变化，已停止。" }
+            val existing=queryDebugCertificates()
+            check(existing.size<3) { "华为调试证书已达 3 张上限。未生成新密钥、未申请新证书；请先在华为控制台确认不再使用的证书，再自行处理。不会自动撤销任何证书。" }
+            if (refreshKey) { keyFile.delete();csrFile.delete();certFile.delete() }
+            val csr = if (!keyFile.exists() || !csrFile.exists()) {
+                crypto.generateKeypair(keyFile.absolutePath, csrFile.absolutePath)
+            } else csrFile.readText().trim()
+            check(csr.isNotBlank() && normalizeCsrPem(csr)==normalizeCsrPem(csrFile.readText())) { "本地 CSR 为空或与文件不匹配，无法申请调试证书。" }
+            val certName = pendingCertificate.claim(staging, snap)
+            val request = JSONObject().put("csr",normalizeCsrPem(csr)).put("certName",certName).put("certType",1)
+            val parsed=JSONObject(gateway.send("POST", "/publish/v3/cert",request.toString()))
+            info=parsed.optJSONObject("certInfo") ?: error("证书接口响应缺少 certInfo；申请结果待核对，不会自动重复发证。")
         }
-        if (csr.isEmpty()) throw IllegalStateException("本地 CSR 为空，无法申请调试证书。")
-        val request = JSONObject()
-            .put("csr", normalizeCsrPem(csr))
-            .put("certName", "yopu-helper-debug-" + now())
-            .put("certType", 1)
-        val text = gateway.send("POST", "/publish/v3/cert", request.toString())
-        val parsed = JSONObject(text)
-        val info = parsed.optJSONObject("certInfo")
-            ?: throw IllegalStateException("证书接口响应缺少 certInfo。")
-        val certId = info.opt("id")?.toString()?.trim().orEmpty()
-        if (certId.isEmpty()) throw IllegalStateException("证书接口响应缺少证书 ID。")
-        val downloadUrl = info.optString("certDownloadUrl", "")
-        val bytes = gateway.download(downloadUrl, "调试证书")
-        if (bytes.isEmpty()) throw IllegalStateException("下载调试证书内容为空。")
+        // Do not let an account/App ID change relabel a retained pending key.
+        check(observeAuth() == (snap.principal to snap.appId)) { "证书查询期间授权已变化，已停止。" }
+        val certId=info.opt("id")?.toString()?.trim().orEmpty()
+        check(certId.isNotEmpty() && certId.length<=256) { "证书接口响应缺少有效证书 ID。" }
+        val bytes=gateway.download(info.optString("certDownloadUrl", ""),"调试证书")
+        check(bytes.isNotEmpty() && bytes.size<=256*1024) { "下载调试证书为空或过大。" }
         certFile.writeBytes(bytes)
-        if (!certFile.isNonEmptyFile()) throw IllegalStateException("调试证书保存失败。")
+        verifyStagedBinding(staging) // Same name alone is not a key match.
+        pendingCertificate.rememberVerified(staging,certId,snap)
         return certId
     }
 
-    private suspend fun findDeviceId(udid: String): String {
+    private suspend fun queryDebugCertificates(): List<JSONObject> {
+        val parsed=JSONObject(gateway.send("POST","/publish/v3/cert/list","{\"certType\":1}"))
+        val status=agcStatus(parsed)
+        check(status?.opt("code")?.toString()=="0") { "官方证书列表未确认成功，未发起新的证书申请。" }
+        val list=parsed.optJSONArray("certList")
+        check(list!=null && list.length()<=1000) { "官方证书列表格式无效，未发起新的证书申请。" }
+        val rows=(0 until list.length()).map { list.getJSONObject(it) }
+        check(rows.all { row ->
+            row.opt("id") is String && row.getString("id").isNotBlank() && row.getString("id").length<=256 &&
+            row.opt("certName") is String && row.getString("certName").isNotBlank() && row.getString("certName").length<=256 &&
+            (row.opt("certType")==1 || row.opt("certType")=="1")
+        } && rows.map{it.getString("id")}.distinct().size==rows.size) { "官方调试证书记录不明确，已停止申请。" }
+        return rows
+    }
+
+    private suspend fun findDeviceIdOrNull(udid: String): String? {
         var from = 0
         for (round in 0 until 20) {
             val text = gateway.send("GET", "/publish/v2/device/list?fromRecCount=$from&maxReqCount=100", null)
             val parsed = JSONObject(text)
-            val list = parsed.optJSONArray("deviceList") ?: JSONArray()
+            val status=agcStatus(parsed)
+            check(status==null || status.opt("code")?.toString()=="0") { "官方设备查询未成功，未尝试注册。" }
+            val list = parsed.optJSONArray("deviceList") ?: error("官方设备列表无效，未尝试注册。")
             val count = list.length()
             for (i in 0 until count) {
                 val item = list.optJSONObject(i) ?: continue
@@ -280,10 +320,11 @@ class MaterialProvisioner(
             if (count < 100) break
             from += count
         }
-        throw IllegalStateException("设备已注册但未在 AGC 设备列表中找到，请稍后重试。")
+        return null
     }
 
-    private suspend fun requestProfile(staging: File, certId: String, deviceId: String, snap: RequestSnapshot): Long {
+    private suspend fun requestProfile(staging: File, certId: String, deviceId: String,
+        snap: RequestSnapshot, approvedAcls: List<String>): Pair<Long, CandidateProfileProof> {
         onEvent("request_profile", "")
         val request = JSONObject()
             .put("provisionName", "yopu-helper-debug-" + now())
@@ -291,6 +332,7 @@ class MaterialProvisioner(
             .put("certId", certId.trim())
             .put("appId", snap.appId)
             .put("deviceIdList", JSONArray().put(deviceId.trim()))
+            .put("aclPermissionList", JSONArray(approvedAcls))
         val text = gateway.send("POST", "/publish/v3/provision", request.toString())
         val parsed = JSONObject(text)
         val info = parsed.optJSONObject("provisionInfo")
@@ -318,7 +360,14 @@ class MaterialProvisioner(
             is String -> rawExpire.trim().toLongOrNull()?.let { normalizeUnix(it) } ?: 0L
             else -> 0L
         }
-        // 两个来源都有值时取更早者；接口值不能覆盖实际 Profile 中更早的到期时间。
-        return if (apiExpiry > 0L) minOf(apiExpiry, parsedExpiry) else parsedExpiry
+        // New downloads cannot commit on format/expiry parsing alone: the native
+        // verifier binds the exact selected device, bundle, local key/cert and ACLs.
+        val proof = crypto.verifyCandidate(File(staging, VERSION_KEY_NAME).absolutePath,
+            File(staging, VERSION_CERT_NAME).absolutePath, profileFile.absolutePath,
+            snap.bundle, snap.udid, approvedAcls)
+        CandidateProfilePolicy.validateProof(proof, profileFile, now())
+        check(proof.expiresAt == parsedExpiry) { "候选 Profile 到期信息不一致。" }
+        val expiry = if (apiExpiry > 0L) minOf(apiExpiry, proof.expiresAt) else proof.expiresAt
+        return expiry to proof
     }
 }

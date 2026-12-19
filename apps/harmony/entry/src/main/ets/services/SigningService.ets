@@ -1,7 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { hapSha256, assertHapSha256 } from '../hap/HapStore';
 import { http } from '@kit.NetworkKit';
-import { HdcTransport } from '../hdc/HdcTransport';
+import { HdcTransport, VerifiedCandidateReceipt } from '../hdc/HdcTransport';
 import { AgcError, AUTH_MODE_SERVICE_ACCOUNT, AuthService, sha256Hex } from './AuthService';
 
 const META_CERT_ID: string = 'signing_cert_id';
@@ -98,6 +99,8 @@ export function isCertificateInvalidError(err: Object): boolean {
   return false;
 }
 
+export const SIGN_INSTALL_CANCELLED: string = 'YHELPER_INSTALL_CANCELLED';
+
 export type EventLog = (event: string, detail: string) => void;
 
 export interface SignResult {
@@ -105,6 +108,8 @@ export interface SignResult {
   signedPath: string;
   bundleName: string;
   expiresAt: number;
+  inputSha256: string;
+  sourceBinding: string;
 }
 
 export interface RenewalStatus {
@@ -143,7 +148,19 @@ interface CertRequest {
 
 interface CertInfo {
   id?: number | string;
+  certName?: string;
+  certType?: number | string;
   certDownloadUrl?: string;
+}
+
+interface CertListResponse {
+  certList?: CertInfo[];
+}
+
+interface PendingCertificate {
+  scope: string;
+  name: string;
+  csrSha256: string;
 }
 
 interface CertResponse {
@@ -184,6 +201,9 @@ interface VersionMeta {
   principal: string;
   appId: string;
   createdAt: string;
+  candidatePolicy: string;
+  profileSha256: string;
+  certificateSha256: string;
 }
 
 interface MetaUpdate {
@@ -392,7 +412,7 @@ function sanitizeMetaValue(value: string): string {
 }
 
 function emptyVersionMeta(): VersionMeta {
-  return { expiry: '', certId: '', bundle: '', udid: '', principal: '', appId: '', createdAt: '' };
+  return { expiry: '', certId: '', bundle: '', udid: '', principal: '', appId: '', createdAt: '', candidatePolicy: '', profileSha256: '', certificateSha256: '' };
 }
 
 function truncate(text: string, max: number): string {
@@ -557,7 +577,10 @@ export class SigningService {
       'udid=' + sanitizeMetaValue(meta.udid) + '\n' +
       'principal=' + sanitizeMetaValue(meta.principal) + '\n' +
       'appId=' + sanitizeMetaValue(meta.appId) + '\n' +
-      'createdAt=' + sanitizeMetaValue(meta.createdAt) + '\n';
+      'createdAt=' + sanitizeMetaValue(meta.createdAt) + '\n' +
+      'candidatePolicy=' + sanitizeMetaValue(meta.candidatePolicy) + '\n' +
+      'profileSha256=' + sanitizeMetaValue(meta.profileSha256) + '\n' +
+      'certificateSha256=' + sanitizeMetaValue(meta.certificateSha256) + '\n';
     writeTextFile(dir + '/' + VERSION_META_FILE, text);
   }
 
@@ -595,6 +618,12 @@ export class SigningService {
         meta.appId = value;
       } else if (key === 'createdAt') {
         meta.createdAt = value;
+      } else if (key === 'candidatePolicy') {
+        meta.candidatePolicy = value;
+      } else if (key === 'profileSha256') {
+        meta.profileSha256 = value;
+      } else if (key === 'certificateSha256') {
+        meta.certificateSha256 = value;
       }
     }
     return meta;
@@ -1221,6 +1250,40 @@ export class SigningService {
     await this.verifyMaterialBinding(paths.keyPath, paths.certPath, '当前签名');
   }
 
+  // Policy 1 binds a newly issued online Profile to its explicit single-device
+  // request; the current public request never grants or asks for any ACL.
+  // Legacy imports and legacy caches intentionally retain their existing contract.
+  private async verifyNewCandidate(paths: SigningPaths, bundle: string, device: string): Promise<VerifiedCandidateReceipt> {
+    if (this.transport.verifyCandidate === undefined) {
+      throw new Error('当前原生校验模块不可用，未启用本次候选签名材料。');
+    }
+    const receipt: VerifiedCandidateReceipt = await this.transport.verifyCandidate(
+      paths.keyPath, paths.certPath, paths.profilePath, bundle, device, []);
+    if (receipt === undefined || receipt === null ||
+      !Number.isSafeInteger(receipt.expiresAt) || !Number.isSafeInteger(receipt.certificateNotAfter) ||
+      receipt.expiresAt <= nowUnix() || receipt.certificateNotAfter < receipt.expiresAt ||
+      !/^[a-f0-9]{64}$/.test(receipt.profileSha256) || !/^[a-f0-9]{64}$/.test(receipt.certificateSha256)) {
+      throw new Error('候选签名可信链校验失败，未启用本次材料。');
+    }
+    return receipt;
+  }
+
+  private async verifyBoundCandidate(paths: SigningPaths, meta: VersionMeta,
+    bundle: string, device: string): Promise<void> {
+    if (meta.candidatePolicy === '' && meta.profileSha256 === '' && meta.certificateSha256 === '') {
+      return; // backward compatibility: not a newly issued candidate
+    }
+    if (meta.candidatePolicy !== '1' || meta.bundle !== bundle || meta.udid !== device ||
+      !/^[a-f0-9]{64}$/.test(meta.profileSha256) || !/^[a-f0-9]{64}$/.test(meta.certificateSha256)) {
+      throw new Error('候选签名绑定不一致，已停止签名和安装。');
+    }
+    const receipt: VerifiedCandidateReceipt = await this.verifyNewCandidate(paths, bundle, device);
+    if (receipt.profileSha256 !== meta.profileSha256 || receipt.certificateSha256 !== meta.certificateSha256 ||
+      receipt.expiresAt < parseUnix(meta.expiry) || parseUnix(meta.expiry) <= nowUnix()) {
+      throw new Error('候选签名材料已变化或失效，已停止签名和安装。');
+    }
+  }
+
   /** P0-1/P0-2：事务性导入离线材料。旧材料、旧元数据在提交成功前保持不变。 */
   async importMaterials(p12Path: string, password: string, profilePath: string): Promise<void> {
     return await this.runExclusive(async (): Promise<void> => {
@@ -1488,79 +1551,168 @@ export class SigningService {
     return this.onlinePaths();
   }
 
-  private async findDeviceId(udid: string): Promise<string> {
+  private async findDeviceId(udid: string, allowMissing: boolean = false): Promise<string> {
     const target: string = udid.trim();
     let from: number = 0;
+    let selected: string = '';
+    const seenIds: string[] = [];
     for (let round = 0; round < 20; round++) {
-      const text: string = await this.auth.agcSend(
-        http.RequestMethod.GET,
+      const text: string = await this.auth.agcSend(http.RequestMethod.GET,
         '/publish/v2/device/list?fromRecCount=' + from + '&maxReqCount=100');
       const parsed: DeviceListResponse = JSON.parse(text) as DeviceListResponse;
-      const list: DeviceIdItem[] = parsed.deviceList !== undefined ? parsed.deviceList : [];
+      if (!Array.isArray(parsed.deviceList) || parsed.deviceList.length > 100) {
+        throw new Error('AGC 设备列表返回无效，已停止签装。');
+      }
+      const list: DeviceIdItem[] = parsed.deviceList;
       for (let i = 0; i < list.length; i++) {
         const item: DeviceIdItem = list[i];
-        const itemUdid: string = item.udid !== undefined ? item.udid.trim() : '';
-        if (itemUdid === target && item.id !== undefined) {
-          const id: string = String(item.id).trim();
-          if (id !== '') {
-            return id;
-          }
+        const itemUdid: string = item.udid !== undefined && typeof item.udid === 'string' ? item.udid.trim() : '';
+        const id: string = item.id !== undefined ? String(item.id).trim() : '';
+        if (itemUdid === '' || id === '' || seenIds.indexOf(id) !== -1) {
+          throw new Error('AGC 设备列表不完整或存在重复 ID，已停止签装。');
+        }
+        seenIds.push(id);
+        if (itemUdid === target) {
+          if (selected !== '') { throw new Error('AGC 设备对应记录不唯一，已停止签装。'); }
+          selected = id;
         }
       }
-      if (list.length < 100) {
-        break;
-      }
       from += list.length;
+      if (parsed.totalCount !== undefined && (!Number.isSafeInteger(parsed.totalCount) ||
+        parsed.totalCount < from || (list.length < 100 && parsed.totalCount !== from))) {
+        throw new Error('AGC 设备列表分页信息不完整，已停止签装。');
+      }
+      if (list.length < 100 || (typeof parsed.totalCount === 'number' && from === parsed.totalCount)) {
+        if (selected !== '' || allowMissing) { return selected; }
+        throw new Error('设备已注册但未在 AGC 设备列表中找到，请稍后重试。');
+      }
     }
-    throw new Error('设备已注册但未在 AGC 设备列表中找到，请稍后重试。');
+    throw new Error('AGC 设备列表超出安全查询范围，已停止签装。');
   }
 
-  /** 在候选版本目录内生成新密钥并申请证书，绝不触碰生效版本。 */
+  /** Pending issuance lives outside version cleanup. A failed cloud response must not burn a new key/slot on the next tap. */
+  private certificateAttemptScope(owner: string, appId: string, authMode: string): string {
+    return sha256Hex(JSON.stringify([owner, appId, authMode]));
+  }
+
+  private checkCertificateOwner(scope: string, principal: string): void {
+    if (this.auth.principalId().trim() !== principal || scope !== this.certificateAttemptScope(this.auth.certificateOwner(),
+      this.auth.getSigningAppId().trim(), this.auth.getAuthMode())) {
+      throw new Error('签名账号或应用配置已变更，已停止证书申请。');
+    }
+  }
+
+  private pendingCertificateDir(scope: string): string {
+    return this.baseDir() + '/pending-certificates/' + scope;
+  }
+
+  private async debugCertificates(): Promise<CertInfo[]> {
+    const text: string = await this.auth.agcSend(http.RequestMethod.POST,
+      '/publish/v3/cert/list', '{"certType":1}');
+    const listed: CertListResponse = JSON.parse(text) as CertListResponse;
+    if (!Array.isArray(listed.certList) || listed.certList.length > 1000) {
+      throw new Error('调试证书列表返回无效，已停止申请。');
+    }
+    const ids: string[] = [];
+    for (let i = 0; i < listed.certList.length; i++) {
+      const c: CertInfo = listed.certList[i];
+      const id: string = c.id !== undefined ? String(c.id).trim() : '';
+      if (id === '' || ids.indexOf(id) !== -1 || typeof c.certName !== 'string' || c.certName === '' ||
+        (c.certType !== 1 && c.certType !== '1')) {
+        throw new Error('调试证书列表不完整或记录不唯一，已停止申请。');
+      }
+      ids.push(id);
+    }
+    return listed.certList;
+  }
+
   private async issueCertificate(candDir: string, log: EventLog): Promise<string> {
     log('request_cert', '');
     ensureDir(candDir);
-    const keyPath: string = candDir + '/' + KEY_FILE;
-    const csrPath: string = candDir + '/' + CSR_FILE;
-    let csr: string = await this.transport.generateKeypair(keyPath, csrPath);
-    if (csr === undefined || csr === null) {
-      csr = '';
-    }
-    if (csr.trim() === '') {
-      try {
-        csr = fs.readTextSync(csrPath);
-      } catch (err) {
-        csr = '';
+    const principal: string = this.auth.principalId().trim();
+    const scope: string = this.certificateAttemptScope(this.auth.certificateOwner(),
+      this.auth.getSigningAppId().trim(), this.auth.getAuthMode());
+    this.checkCertificateOwner(scope, principal);
+    const pendingDir: string = this.pendingCertificateDir(scope);
+    const keyPath: string = pendingDir + '/' + KEY_FILE;
+    const csrPath: string = pendingDir + '/' + CSR_FILE;
+    const certPath: string = pendingDir + '/' + CERT_FILE;
+    const claimPath: string = pendingDir + '/claim.json';
+    const idPath: string = pendingDir + '/cert-id.txt';
+    let info: CertInfo;
+    if (pathExists(pendingDir)) {
+      // A partially persisted claim is ambiguous. Fail closed instead of generating a second key.
+      if (!fileNonEmpty(claimPath) || !fileNonEmpty(keyPath) || !fileNonEmpty(csrPath)) {
+        throw new Error('上次证书申请需要核对，本次不会重复申请。');
       }
+      const claim: PendingCertificate = JSON.parse(fs.readTextSync(claimPath)) as PendingCertificate;
+      if (claim.scope !== scope || !/^yopu-helper-debug-[a-f0-9]{32}$/.test(claim.name) ||
+        claim.csrSha256 !== sha256Hex(normalizeCsrPem(fs.readTextSync(csrPath)))) {
+        throw new Error('本地证书申请记录不匹配，已停止重复申请。');
+      }
+      // A downloaded, key-bound certificate is reusable even when Profile acquisition had failed.
+      if (fileNonEmpty(idPath) && fileNonEmpty(certPath)) {
+        const certId: string = fs.readTextSync(idPath).trim();
+        if (certId === '') { throw new Error('上次证书申请记录不完整。'); }
+        await this.verifyMaterialBinding(keyPath, certPath, '待恢复的调试证书');
+        this.checkCertificateOwner(scope, principal);
+        copyToNewPath(keyPath, candDir + '/' + KEY_FILE);
+        copyToNewPath(csrPath, candDir + '/' + CSR_FILE);
+        copyToNewPath(certPath, candDir + '/' + CERT_FILE);
+        return certId;
+      }
+      // Query only the official certificate list; an absent/ambiguous match is not permission to issue again.
+      this.checkCertificateOwner(scope, principal);
+      const listed: CertInfo[] = await this.debugCertificates();
+      const matches: CertInfo[] = listed.filter((c: CertInfo): boolean => c.certName === claim.name);
+      if (matches.length !== 1) {
+        throw new Error('上次证书申请需要核对，请在华为开发者中心确认调试证书 ' + claim.name + '，本次不会重复申请。');
+      }
+      info = matches[0];
+    } else {
+      // The official account supports up to three debug certificates. Do not consume a key/claim if already full.
+      const currentCerts: CertInfo[] = await this.debugCertificates();
+      this.checkCertificateOwner(scope, principal);
+      if (currentCerts.length >= 3) {
+        throw new Error('调试证书名额已满（3 张）。请在华为开发者中心核对证书，本应用不会撤销任何证书。');
+      }
+      // As soon as local creation begins, a crash must not turn into an automatic retry.
+      ensureDir(pendingDir);
+      let csr: string = await this.transport.generateKeypair(keyPath, csrPath);
+      if (csr === undefined || csr === null || csr.trim() === '') {
+        csr = fs.readTextSync(csrPath);
+      }
+      if (csr === undefined || csr === null || csr.trim() === '' || !fileNonEmpty(keyPath) || !fileNonEmpty(csrPath)) {
+        throw new Error('本地 CSR 为空，无法申请调试证书。');
+      }
+      const normalized: string = normalizeCsrPem(csr);
+      const onDisk: string = normalizeCsrPem(fs.readTextSync(csrPath));
+      if (normalized !== onDisk) { throw new Error('本地 CSR 不匹配，已停止申请。'); }
+      const name: string = 'yopu-helper-debug-' + sha256Hex(scope + '|' + normalized).substring(0, 32);
+      const claim: PendingCertificate = { scope: scope, name: name, csrSha256: sha256Hex(normalized) };
+      const claimText: string = JSON.stringify(claim);
+      writeTextFile(claimPath, claimText);
+      if (fs.readTextSync(claimPath) !== claimText) { throw new Error('无法保存证书申请记录。'); }
+      this.checkCertificateOwner(scope, principal);
+      const request: CertRequest = { csr: normalized, certName: name, certType: 1 };
+      const text: string = await this.auth.agcSend(http.RequestMethod.POST, '/publish/v3/cert', JSON.stringify(request));
+      const parsed: CertResponse = JSON.parse(text) as CertResponse;
+      if (parsed.certInfo === undefined) { throw new Error('证书接口响应缺少 certInfo。'); }
+      info = parsed.certInfo;
     }
-    if (csr === undefined || csr === null || csr.trim() === '') {
-      throw new Error('本地 CSR 为空，无法申请调试证书。');
-    }
-    const request: CertRequest = {
-      csr: normalizeCsrPem(csr),
-      certName: 'yopu-helper-debug-' + nowUnix(),
-      certType: 1
-    };
-    const text: string = await this.auth.agcSend(
-      http.RequestMethod.POST, '/publish/v3/cert', JSON.stringify(request));
-    const parsed: CertResponse = JSON.parse(text) as CertResponse;
-    if (parsed.certInfo === undefined) {
-      throw new Error('证书接口响应缺少 certInfo。');
-    }
-    const info: CertInfo = parsed.certInfo;
+    this.checkCertificateOwner(scope, principal);
     const certId: string = info.id !== undefined ? String(info.id).trim() : '';
-    if (certId === '') {
-      throw new Error('证书接口响应缺少证书 ID。');
-    }
+    if (certId === '') { throw new Error('证书接口响应缺少证书 ID。'); }
     const downloadUrl: string = info.certDownloadUrl !== undefined ? info.certDownloadUrl : '';
     const bytes: Uint8Array = await this.auth.agcDownload(downloadUrl, '调试证书');
-    if (bytes === undefined || bytes === null || bytes.byteLength === 0) {
-      throw new Error('下载调试证书内容为空。');
-    }
-    writeBytes(candDir + '/' + CERT_FILE, bytes);
-    if (!fileNonEmpty(candDir + '/' + CERT_FILE)) {
-      throw new Error('写入调试证书失败：内容为空。');
-    }
-    await this.verifyMaterialBinding(keyPath, candDir + '/' + CERT_FILE, '下载的调试证书');
+    if (bytes === undefined || bytes === null || bytes.byteLength === 0) { throw new Error('下载调试证书内容为空。'); }
+    writeBytes(certPath, bytes);
+    await this.verifyMaterialBinding(keyPath, certPath, '下载的调试证书');
+    this.checkCertificateOwner(scope, principal);
+    writeTextFile(idPath, certId);
+    copyToNewPath(keyPath, candDir + '/' + KEY_FILE);
+    copyToNewPath(csrPath, candDir + '/' + CSR_FILE);
+    copyToNewPath(certPath, candDir + '/' + CERT_FILE);
     return certId;
   }
 
@@ -1642,37 +1794,40 @@ export class SigningService {
     const bundle: string = bundleName.trim();
     const targetUdid: string = udid.trim();
     const authMode: string = this.auth.getAuthMode();
+    const certOwner: string = this.auth.certificateOwner();
     const bypass: boolean = this.forceRefresh;
     this.forceRefresh = false;
     const cached: SigningPaths | null = this.lookupCachedOnline(principal, appId, bundle, targetUdid, bypass, log);
     if (cached !== null) {
       // 元数据读取故障必须显式上抛；只有真实材料失效才降级为重新申请。
       const cachedExpectedExpiry: number = this.profileExpiresAt();
+      const cachedMeta: VersionMeta = this.readVersionMeta(this.activeVersionDir(SOURCE_ONLINE));
       try {
         // 命中索引也必须重新解析真实 Profile 并核对密钥/证书；失效缓存不作为可用材料返回。
         await this.verifyMaterialAtUse(SOURCE_ONLINE, cached, cachedExpectedExpiry);
+        await this.verifyBoundCandidate(cached, cachedMeta, bundle, targetUdid);
         return cached;
       } catch (err) {
         log('cache_unusable', err instanceof Error ? err.message : String(err));
       }
     }
     log('request_device', '');
-    const device: DeviceBody = {
-      deviceList: [{
-        deviceName: truncate(deviceModel.trim(), 100),
-        udid: targetUdid,
-        deviceType: 4
-      }]
-    };
-    try {
-      await this.auth.agcSend(http.RequestMethod.POST, '/publish/v2/device', JSON.stringify(device));
-    } catch (err) {
-      const code: string = err instanceof AgcError ? (err as AgcError).code : '';
-      if (code !== '204144772') {
-        throw err as Error;
+    let deviceId: string = await this.findDeviceId(targetUdid, true);
+    if (deviceId === '') {
+      // Only register the currently selected, verified device when the read-only list proves it absent.
+      const device: DeviceBody = { deviceList: [{ deviceName: truncate(deviceModel.trim(), 100), udid: targetUdid, deviceType: 4 }] };
+      if (this.auth.principalId().trim() !== principal || this.auth.getSigningAppId().trim() !== appId ||
+        this.auth.getAuthMode() !== authMode) {
+        throw new Error('签名账号或应用配置已变更，已停止登记设备。');
       }
+      try {
+        await this.auth.agcSend(http.RequestMethod.POST, '/publish/v2/device', JSON.stringify(device));
+      } catch (err) {
+        const code: string = err instanceof AgcError ? (err as AgcError).code : '';
+        if (code !== '204144772') { throw err as Error; }
+      }
+      deviceId = await this.findDeviceId(targetUdid);
     }
-    const deviceId: string = await this.findDeviceId(targetUdid);
     const activeDir: string = this.activeVersionDir(SOURCE_ONLINE);
     const cachedCertId: string = this.getMeta(META_ONLINE_CERT_ID, '').trim();
     const bindingOk: boolean = principal !== '' && appId !== '' &&
@@ -1721,8 +1876,18 @@ export class SigningService {
         this.auth.getAuthMode() !== authMode) {
         throw new Error('签名账号或应用配置已变更，本次申请结果已丢弃，原有材料保持不变。');
       }
+      const candidatePaths: SigningPaths = {
+        dir: candDir, keyPath: candDir + '/' + KEY_FILE, csrPath: candDir + '/' + CSR_FILE,
+        certPath: candDir + '/' + CERT_FILE, profilePath: candDir + '/' + PROFILE_FILE,
+        signedDir: this.onlinePaths().signedDir
+      };
+      const receipt: VerifiedCandidateReceipt = await this.verifyNewCandidate(candidatePaths, bundle, targetUdid);
+      expires = Math.min(expires, receipt.expiresAt);
       const meta: VersionMeta = emptyVersionMeta();
       meta.expiry = String(expires);
+      meta.candidatePolicy = '1';
+      meta.profileSha256 = receipt.profileSha256;
+      meta.certificateSha256 = receipt.certificateSha256;
       meta.certId = certId;
       meta.bundle = bundle;
       meta.udid = targetUdid;
@@ -1731,14 +1896,12 @@ export class SigningService {
       meta.createdAt = String(nowUnix());
       this.writeVersionMeta(candDir, meta);
       // 提交前对候选实际文件做最后的结构、期限和密钥/证书绑定校验；失败仅清本次候选。
-      await this.verifyMaterialAtUse(SOURCE_ONLINE, {
-        dir: candDir,
-        keyPath: candDir + '/' + KEY_FILE,
-        csrPath: candDir + '/' + CSR_FILE,
-        certPath: candDir + '/' + CERT_FILE,
-        profilePath: candDir + '/' + PROFILE_FILE,
-        signedDir: this.onlinePaths().signedDir
-      }, expires);
+      await this.verifyMaterialAtUse(SOURCE_ONLINE, candidatePaths, expires);
+      await this.verifyBoundCandidate(candidatePaths, meta, bundle, targetUdid);
+      if (this.auth.principalId().trim() !== principal || this.auth.getSigningAppId().trim() !== appId ||
+        this.auth.getAuthMode() !== authMode) {
+        throw new Error('候选校验期间账号或应用配置已变更，未启用本次材料。');
+      }
       const updates: MetaUpdate[] = [
         { key: META_ONLINE_VERSION, value: versionId },
         { key: META_SOURCE, value: SOURCE_ONLINE },
@@ -1757,10 +1920,18 @@ export class SigningService {
       ];
       await this.commitVersion(SOURCE_ONLINE, versionId, updates);
       committed = true;
+      if (!reused) {
+        const pendingDir: string = this.pendingCertificateDir(this.certificateAttemptScope(certOwner, appId, authMode));
+        if (fileNonEmpty(pendingDir + '/cert-id.txt') &&
+          fs.readTextSync(pendingDir + '/cert-id.txt').trim() === certId) {
+          removeTree(pendingDir);
+        }
+      }
       this.cleanupUnreferencedVersions(SOURCE_ONLINE, versionId);
       log('profile_ready', new Date(expires * 1000).toISOString().substring(0, 10));
       const committedPaths: SigningPaths = this.onlinePaths();
       await this.verifyMaterialAtUse(SOURCE_ONLINE, committedPaths, expires);
+      await this.verifyBoundCandidate(committedPaths, meta, bundle, targetUdid);
       return committedPaths;
     } finally {
       if (!committed) {
@@ -1790,43 +1961,80 @@ export class SigningService {
     });
   }
 
+  /** Non-secret stable history binding. Tokens and display names are deliberately excluded. */
+  private async historySourceBinding(imported: boolean): Promise<string> {
+    if (imported) {
+      const paths: SigningPaths = this.importedPaths();
+      return sha256Hex('history-v1|imported|' + await hapSha256(paths.certPath) + '|' +
+        await hapSha256(paths.profilePath));
+    }
+    const owner: string = this.auth.certificateOwner().trim();
+    const mode: string = this.auth.getAuthMode();
+    if (owner === '' || (mode !== AUTH_MODE_SERVICE_ACCOUNT && !owner.startsWith('team:'))) {
+      throw new Error('账号身份尚未确认，无法绑定安装记录。');
+    }
+    return sha256Hex('history-v1|online|' + mode + '|' + owner + '|' + this.auth.getSigningAppId());
+  }
+
   async signAndInstall(target: string, deviceModel: string, hapPath: string, hapName: string,
-    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = ''): Promise<SignResult> {
+    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = '',
+    cancelled?: () => boolean, expectedInputSha256: string = '', expectedSourceBinding: string = ''): Promise<SignResult> {
     return await this.runExclusive(async (): Promise<SignResult> => {
       try {
-        return await this.signAndInstallLocked(target, deviceModel, hapPath, hapName, log, expectedSource, expectedDevice, expectedBundle);
+        return await this.signAndInstallLocked(target, deviceModel, hapPath, hapName, log, expectedSource, expectedDevice, expectedBundle, cancelled, expectedInputSha256, expectedSourceBinding);
       } finally {
         this.forceRefresh = false;
       }
     });
   }
 
+  private checkInstallCancellation(cancelled?: () => boolean): void {
+    if (cancelled !== undefined && cancelled()) { throw new Error(SIGN_INSTALL_CANCELLED); }
+  }
+
   private async signAndInstallLocked(target: string, deviceModel: string, hapPath: string, hapName: string,
-    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = ''): Promise<SignResult> {
+    log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = '',
+    cancelled?: () => boolean, expectedInputSha256: string = '', expectedSourceBinding: string = ''): Promise<SignResult> {
+    this.checkInstallCancellation(cancelled);
+    log('prepare', '');
     // 公开入口第一步完成恢复/持久化校验，再读取来源；崩溃前未提交的导入不得误导首次在线签装。
     await this.prepareStorage();
+    this.checkInstallCancellation(cancelled);
     const imported: boolean = this.resolveSource() === SOURCE_IMPORTED;
     const actualSource: string = imported ? SOURCE_IMPORTED : SOURCE_ONLINE;
     // 页面确认的来源在排队期间被其他操作改变时不得静默改用另一套材料。
     if (expectedSource !== '' && expectedSource !== actualSource) {
       throw new Error('签名材料来源已发生变化，请先确认当前来源后再重新发起签装。');
     }
+    if (expectedDevice !== '' && (!/^[a-f0-9]{64}$/.test(expectedInputSha256) ||
+      !/^[a-f0-9]{64}$/.test(expectedSourceBinding))) {
+      throw new Error('旧记录缺少原包或账号绑定，请重新选择原包。');
+    }
+    const inputSha256: string = await hapSha256(hapPath);
+    if (expectedInputSha256 !== '' && inputSha256 !== expectedInputSha256) {
+      throw new Error('原 HAP 已变化，请重新选择原包。');
+    }
+    let sourceBinding: string = '';
     let materialPaths: SigningPaths;
-    let udidValue: string = '';
-    let deviceId: string = '';
+    log('reading_udid', '');
+    const udidValue: string = (await this.transport.udid(target)).trim();
+    if (udidValue === '' || udidValue.length > 512) { throw new Error('无法读取设备信息，请重新连接。'); }
+    this.checkInstallCancellation(cancelled);
+    const deviceId: string = sha256Hex(udidValue);
+    let operationPrincipal: string = '';
+    let operationAppId: string = '';
     if (imported && expectedDevice !== '') {
       throw new Error('请先切回在线签名。');
     }
     if (imported) {
+      sourceBinding = await this.historySourceBinding(true);
+      if (expectedSourceBinding !== '' && sourceBinding !== expectedSourceBinding) {
+        throw new Error('当前签名材料与安装记录不一致，请重新选择原包并确认。');
+      }
       materialPaths = this.importedPaths();
       await this.verifyMaterialAtUse(SOURCE_IMPORTED, materialPaths, this.profileExpiresAt());
     } else {
-      log('reading_udid', '');
-      udidValue = await this.transport.udid(target);
-      if (udidValue.trim() === '') {
-        throw new Error('无法读取设备信息，请重新连接。');
-      }
-      deviceId = sha256Hex(udidValue);
+
       if (expectedDevice !== '' && deviceId !== expectedDevice) {
         throw new Error('请连接上次安装这个应用的设备。');
       }
@@ -1843,6 +2051,15 @@ export class SigningService {
         throw new Error('应用与原记录不匹配，请重新选择安装包。');
       }
       await this.auth.resolveSigningApp(bundleNameOnline);
+      this.checkInstallCancellation(cancelled);
+      sourceBinding = await this.historySourceBinding(false);
+      if (expectedSourceBinding !== '' && sourceBinding !== expectedSourceBinding) {
+        throw new Error('当前签名账号与安装记录不一致，请重新选择原包并确认。');
+      }
+      operationPrincipal = this.auth.principalId().trim();
+      operationAppId = this.auth.getSigningAppId().trim();
+      // Material acquisition remains one coherent transaction: a cancel waits
+      // for its safe commit/rollback, preserving the certificate/private key.
       materialPaths = await this.ensureMaterialsLocked(deviceModel, bundleNameOnline, udidValue, log);
       await this.verifyMaterialAtUse(SOURCE_ONLINE, materialPaths, this.profileExpiresAt());
     }
@@ -1868,14 +2085,70 @@ export class SigningService {
     const signedName: string = inputStem + '-signed-' + Date.now() + '-' +
       Math.floor(Math.random() * 1000000) + '.hap';
     const signedPath: string = online.signedDir + '/' + signedName;
+    const activeMeta: VersionMeta = imported ? emptyVersionMeta() :
+      this.readVersionMeta(this.activeVersionDir(SOURCE_ONLINE));
+    const strictCandidate: boolean = !imported && (activeMeta.candidatePolicy !== '' ||
+      activeMeta.profileSha256 !== '' || activeMeta.certificateSha256 !== '');
+    if (strictCandidate) {
+      if ((await this.transport.udid(target)).trim() !== udidValue.trim()) {
+        throw new Error('连接设备已变化，已停止签名。');
+      }
+      await this.verifyBoundCandidate(materialPaths, activeMeta, bundleName, udidValue.trim());
+      if (this.auth.principalId().trim() !== activeMeta.principal ||
+        this.auth.getSigningAppId().trim() !== activeMeta.appId) {
+        throw new Error('签名前账号或应用配置已变化。');
+      }
+    }
+    this.checkInstallCancellation(cancelled);
+    if ((await this.transport.udid(target)).trim() !== udidValue ||
+      (!imported && (this.auth.principalId().trim() !== operationPrincipal || this.auth.getSigningAppId().trim() !== operationAppId))) {
+      throw new Error('签名前设备或账号已变化，已停止。');
+    }
+    await assertHapSha256(hapPath, inputSha256);
+    if (await this.historySourceBinding(imported) !== sourceBinding) {
+      throw new Error('签名前账号或材料已变化，已停止。');
+    }
+    this.checkInstallCancellation(cancelled);
     log('signing', hapName);
     await this.transport.signHap(hapPath, signedPath, materialPaths.keyPath, materialPaths.certPath,
       materialPaths.profilePath);
     log('signed', '');
+    if (strictCandidate) {
+      if ((await this.transport.udid(target)).trim() !== udidValue.trim() ||
+        await this.transport.hapBundleName(hapPath) !== bundleName ||
+        this.auth.principalId().trim() !== activeMeta.principal ||
+        this.auth.getSigningAppId().trim() !== activeMeta.appId) {
+        throw new Error('签名期间目标设备、原包或账号已变化，已停止安装。');
+      }
+      await this.verifyBoundCandidate(materialPaths, activeMeta, bundleName, udidValue.trim());
+      if (this.auth.principalId().trim() !== activeMeta.principal ||
+        this.auth.getSigningAppId().trim() !== activeMeta.appId) {
+        throw new Error('安装前账号或应用配置已变化。');
+      }
+    }
+    this.checkInstallCancellation(cancelled);
+    if ((await this.transport.udid(target)).trim() !== udidValue ||
+      (!imported && (this.auth.principalId().trim() !== operationPrincipal || this.auth.getSigningAppId().trim() !== operationAppId))) {
+      throw new Error('安装前设备或账号已变化，已停止。');
+    }
+    this.checkInstallCancellation(cancelled);
+    await assertHapSha256(hapPath, inputSha256);
+    if (await this.historySourceBinding(imported) !== sourceBinding ||
+      (await this.transport.udid(target)).trim() !== udidValue) {
+      throw new Error('安装前原包、设备或账号已变化，已停止。');
+    }
+    this.checkInstallCancellation(cancelled);
+    if (this.resolveSource() !== actualSource || (!imported &&
+      (this.auth.principalId().trim() !== operationPrincipal || this.auth.getSigningAppId().trim() !== operationAppId))) {
+      throw new Error('安装前账号或签名来源已变化，已停止。');
+    }
+    log('installing', '');
     const output: string = await this.transport.install(target, signedPath);
+    log('installed', '');
     if (output !== '') {
       log('output', output);
     }
-    return { signedPath: signedPath, deviceId: deviceId, bundleName: bundleName, expiresAt: this.profileExpiresAt() };
+    return { signedPath: signedPath, deviceId: deviceId, bundleName: bundleName, expiresAt: this.profileExpiresAt(),
+      inputSha256: inputSha256, sourceBinding: sourceBinding };
   }
 }

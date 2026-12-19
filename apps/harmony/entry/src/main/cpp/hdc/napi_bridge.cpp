@@ -38,6 +38,12 @@ extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char*
                                         char* error_buffer, size_t error_capacity);
 extern "C" int yopu_sign_verify_material(const char* key_path, const char* cert_path,
                                          char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_candidate(const char* key_path, const char* cert_path,
+                                          const char* profile_path, const char* bundle_name,
+                                          const char* udid, const char* approved_acls_json,
+                                          unsigned char* output, size_t output_capacity,
+                                          size_t* output_length, char* error_buffer,
+                                          size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
@@ -48,6 +54,7 @@ extern "C" int yopu_oauth_poll(unsigned char* output, size_t output_capacity,
                                 size_t* output_length, char* error_buffer,
                                 size_t error_capacity);
 extern "C" int yopu_oauth_stop();
+
 
 namespace {
 
@@ -83,6 +90,7 @@ enum class TaskKind {
   ImportP12,
   ProfileExpiry,
   VerifyMaterial,
+  VerifyCandidate,
   ServiceAccountJwt,
 };
 
@@ -95,6 +103,7 @@ struct HdcWork {
   std::string arg2;
   std::string arg3;
   std::string arg4;
+  std::string arg5;
   std::vector<unsigned char> output = std::vector<unsigned char>(OUTPUT_CAPACITY);
   size_t output_length = 0;
   std::array<char, ERROR_CAPACITY> error{};
@@ -152,6 +161,13 @@ void Execute(napi_env, void* data) {
     case TaskKind::VerifyMaterial:
       task->result = yopu_sign_verify_material(
           task->arg0.c_str(), task->arg1.c_str(), task->error.data(), task->error.size());
+      break;
+    case TaskKind::VerifyCandidate:
+      task->result = yopu_sign_verify_candidate(
+          task->arg0.c_str(), task->arg1.c_str(), task->arg2.c_str(),
+          task->arg3.c_str(), task->arg4.c_str(), task->arg5.c_str(),
+          task->output.data(), task->output.size(), &task->output_length,
+          task->error.data(), task->error.size());
       break;
     case TaskKind::ServiceAccountJwt:
       task->result = yopu_service_account_jwt(
@@ -380,6 +396,24 @@ napi_value VerifyMaterial(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+napi_value VerifyCandidate(napi_env env, napi_callback_info info) {
+  napi_value args[6]{};
+  if (!ReadArgs(env, info, 6, args)) return nullptr;
+  auto* state = new HdcWork();
+  state->kind = TaskKind::VerifyCandidate;
+  if (!ReadString(env, args[0], state->arg0) || !ReadString(env, args[1], state->arg1) ||
+      !ReadString(env, args[2], state->arg2) || !ReadString(env, args[3], state->arg3) ||
+      !ReadString(env, args[4], state->arg4) ||
+      !ReadStringLimited(env, args[5], state->arg5, 16 * 1024)) {
+    delete state;
+    napi_throw_type_error(env, nullptr, "候选签名参数无效");
+    return nullptr;
+  }
+  napi_value promise = nullptr;
+  if (!QueueWork(env, state, "yopuVerifyCandidate", &promise)) return nullptr;
+  return promise;
+}
+
 napi_value OAuthStart(napi_env env, napi_callback_info info) {
   napi_value args[3]{};
   if (!ReadArgs(env, info, 3, args)) return nullptr;
@@ -454,6 +488,7 @@ napi_value Init(napi_env env, napi_value exports) {
       {"importP12", nullptr, ImportP12, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"profileExpiry", nullptr, ProfileExpiry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"verifyMaterial", nullptr, VerifyMaterial, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"verifyCandidate", nullptr, VerifyCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"serviceAccountJwt", nullptr, ServiceAccountJwt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthStart", nullptr, OAuthStart, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthPoll", nullptr, OAuthPoll, nullptr, nullptr, nullptr, napi_default, nullptr},

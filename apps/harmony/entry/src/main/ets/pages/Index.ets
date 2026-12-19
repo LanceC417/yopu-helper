@@ -3,7 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { uiMaterial } from '@kit.ArkUI';
 import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { HapCopyStage, HapInfo, pickHap } from '../hap/HapStore';
+import { HapCopyStage, HapInfo, pickHap, assertHapSha256 } from '../hap/HapStore';
 import { HdcTransport, createHdcTransport } from '../hdc/HdcTransport';
 import { AUTH_MODE_SERVICE_ACCOUNT, AuthService, DEFAULT_REDIRECT_URI } from '../services/AuthService';
 import { cleanupStaleImports, PickedMaterial, pickMaterial, removeMaterial } from '../services/MaterialStore';
@@ -12,6 +12,7 @@ import {
   applyConnectResult, emptySlots, ImportSlots, onAddressEdited,
   resolveInstallTarget, slotReplaced, slotsReleased
 } from '../utils/PageGuards';
+import { installPhase, loginResultIsCurrent } from '../utils/InstallFlow';
 import { AppStrings, formatString, getStrings } from '../i18n/AppStrings';
 import { Palette, LIGHT_PALETTE, DARK_PALETTE } from '../theme/Palette';
 import { appearanceMenuMaterial, controlMaterial, immersiveSupported, titleMaterial } from '../theme/Material';
@@ -58,6 +59,8 @@ interface RecentApp {
   device: string;
   model: string;
   expires: number;
+  inputSha256?: string;
+  sourceBinding?: string;
 }
 
 interface InfoRowParams {
@@ -89,8 +92,15 @@ struct Index {
   @State connectedEndpoint: string = '';
   @State hapName: string = '';
   @State hapPath: string = '';
+  @State hapDigest: string = '';
   @State hapSize: number = 0;
   @State busy: boolean = false;
+  @State installProgress: number = 0;
+  @State installStage: string = '';
+  @State installCancelRequested: boolean = false;
+  private installEpoch: number = 0;
+  private loginEpoch: number = 0;
+  private loginDeadline: number = 0;
   @State advanced: boolean = false;
   @State recent: RecentApp[] = [];
   @State error: string = '';
@@ -400,6 +410,9 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.loginEpoch += 1;
+    this.installEpoch += 1;
+    this.installCancelRequested = true;
     try {
       if (this.splashHoldTimerId >= 0) {
         clearTimeout(this.splashHoldTimerId);
@@ -807,26 +820,6 @@ struct Index {
       s.renewalExpired + ' ' + s.renewalHintImported : s.renewalExpired;
   }
 
-  private signingStatusText(): string {
-    const s: AppStrings = this.strings();
-    if (!this.signingReady) {
-      return s.signingNeedLogin;
-    }
-    if (this.renewalStatus === 'expired' && this.signingSource === 'imported') {
-      return this.expiryGuideText();
-    }
-    if (this.signingSource === 'imported') {
-      return s.signingReadyImported;
-    }
-    if (!this.loggedIn && this.authMode !== AUTH_MODE_SERVICE_ACCOUNT) {
-      return s.signingNeedLogin;
-    }
-    if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
-      return s.signingReadyServiceAccount;
-    }
-    return s.accountStatusLoggedIn;
-  }
-
   private accountSignedIn(): boolean {
     if (this.signingSource === 'imported') {
       return this.importedReady;
@@ -921,7 +914,7 @@ struct Index {
 
   private async saveAccountConfig(clearSecret: boolean = false): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -950,7 +943,7 @@ struct Index {
 
   private async switchAuthMode(mode: string): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -968,7 +961,7 @@ struct Index {
 
   private async saveAgcAppId(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -1040,7 +1033,7 @@ struct Index {
 
   private async clearServiceAccount(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -1194,13 +1187,14 @@ struct Index {
 
   private async startHuaweiLogin(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
+    const epoch: number = ++this.loginEpoch;
     this.accountBusy = true;
     this.accountError = '';
     this.accountMessage = '';
@@ -1214,30 +1208,39 @@ struct Index {
         await auth.saveConfig(publicId, '');
         this.clientIdInput = auth.getClientId();
       }
+      if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       const mode: string = await auth.beginLogin();
+      if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.loginMode = mode;
       this.manualCode = '';
       if (mode === 'auto') {
         this.waitingLogin = true;
+        this.loginDeadline = Date.now() + 180000;
         this.accountMessage = s.signingInWaiting;
-        this.pollLoginLoop();
+        this.pollLoginLoop(this.loginEpoch);
       } else {
         this.waitingLogin = false;
         this.accountMessage = '';
       }
     } catch (err) {
+      if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.waitingLogin = false;
       this.accountError = this.errorText(err as Error, s.configMissing);
     } finally {
-      this.accountBusy = false;
+      if (loginResultIsCurrent(epoch, this.loginEpoch)) { this.accountBusy = false; }
     }
   }
 
-  private async pollLoginLoop(): Promise<void> {
+  private async pollLoginLoop(epoch: number): Promise<void> {
     const s: AppStrings = this.strings();
-    while (this.waitingLogin) {
+    while (this.waitingLogin && loginResultIsCurrent(epoch, this.loginEpoch)) {
       await sleep(700);
-      if (!this.waitingLogin) {
+      if (!this.waitingLogin || !loginResultIsCurrent(epoch, this.loginEpoch)) {
+        break;
+      }
+      if (Date.now() >= this.loginDeadline) {
+        this.cancelHuaweiLogin();
+        this.accountError = this.locale === 'en' ? 'Authorization timed out. Sign in again when ready.' : '授权等待已超时，请准备好后重新登录。';
         break;
       }
       const auth: AuthService | null = this.auth;
@@ -1247,6 +1250,7 @@ struct Index {
       }
       try {
         const outcome = await auth.pollLogin();
+        if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
         if (outcome.kind === 'pending') {
           continue;
         }
@@ -1262,6 +1266,7 @@ struct Index {
           this.accountMessage = '';
         }
       } catch (err) {
+        if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
         this.waitingLogin = false;
         this.accountError = this.errorText(err as Error, s.signInstallFailed);
       }
@@ -1269,45 +1274,51 @@ struct Index {
   }
 
   private cancelHuaweiLogin(): void {
+    if (this.auth !== null && !this.auth.cancelLogin()) {
+      this.accountMessage = this.locale === 'en' ? 'Finishing secure account storage…' : '正在安全保存登录结果，请稍候…';
+      return;
+    }
+    this.loginEpoch += 1;
+    this.manualCode = '';
     this.waitingLogin = false;
     this.loginMode = '';
     this.accountMessage = '';
     this.accountError = '';
-    if (this.auth !== null) {
-      this.auth.cancelLogin();
-    }
   }
 
   private async submitManualCode(): Promise<void> {
     const auth: AuthService | null = this.auth;
     const code: string = this.manualCode.trim();
-    if (auth === null || this.accountBusy || code === '') {
+    if (auth === null || this.accountBusy || this.busy || code === '') {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
       return;
     }
     const s: AppStrings = this.strings();
+    const epoch: number = this.loginEpoch;
     this.accountBusy = true;
     this.accountError = '';
     this.accountMessage = '';
     try {
       await auth.submitCode(code);
+      if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.loggedIn = true;
       this.loginMode = '';
       this.manualCode = '';
       this.accountMessage = s.loginDone;
       this.refreshSigningState();
     } catch (err) {
+      if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.accountError = this.errorText(err as Error, s.signInstallFailed);
     } finally {
-      this.accountBusy = false;
+      if (loginResultIsCurrent(epoch, this.loginEpoch)) { this.accountBusy = false; }
     }
   }
 
   private async logoutHuawei(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy) {
+    if (auth === null || this.accountBusy || this.busy) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -1318,6 +1329,7 @@ struct Index {
     this.accountError = '';
     this.accountMessage = '';
     try {
+      this.loginEpoch += 1;
       await auth.logout();
       this.loggedIn = false;
       this.waitingLogin = false;
@@ -1341,6 +1353,11 @@ struct Index {
   }
 
   private handleSigningLog(event: string, detail: string): void {
+    const phase = installPhase(event, this.locale === 'en');
+    if (phase !== null) {
+      this.installProgress = Math.max(this.installProgress, phase.percent);
+      if (!this.installCancelRequested) { this.installStage = phase.label; }
+    }
     const s: AppStrings = this.strings();
     if (event === 'reading_udid') {
       this.log(s.logReadingUdid);
@@ -1374,6 +1391,8 @@ struct Index {
       return;
     }
     const s: AppStrings = this.strings();
+    this.installStage = '';
+    this.installProgress = 0;
     this.busy = true;
     this.error = '';
     this.message = '';
@@ -1386,6 +1405,7 @@ struct Index {
         this.hapName = info.fileName;
         this.hapPath = info.path;
         this.hapSize = info.size;
+        this.hapDigest = info.sha256;
         this.hapBundle = '';
         this.installed = false;
         this.log(formatString(s.logSelected, [info.fileName, this.formatSize(info.size)]));
@@ -1412,6 +1432,8 @@ struct Index {
       return;
     }
     const s: AppStrings = this.strings();
+    this.installStage = '';
+    this.installProgress = 0;
     this.busy = true;
     this.error = '';
     this.message = '';
@@ -1463,16 +1485,39 @@ struct Index {
     }
     const target: string = check.target;
     const s: AppStrings = this.strings();
+    const path: string = this.hapPath;
+    const digest: string = this.hapDigest;
+    this.installCancelRequested = false;
+    this.installStage = this.locale === 'en' ? 'Verifying connected device…' : '正在核对连接设备…';
+    this.installProgress = 10;
+    this.installed = false;
     this.busy = true;
     this.error = '';
     this.message = '';
     try {
+      await assertHapSha256(path, digest);
+      const linkedDevice: string = (await transport.udid(target)).trim();
+      if (linkedDevice === '' || linkedDevice !== (await transport.udid(target)).trim()) {
+        throw new Error(this.locale === 'en' ? 'Connected device changed. Reconnect first.' : '连接设备已变化，请重新连接。');
+      }
+      if (this.installCancelRequested) {
+        this.installStage = this.locale === 'en' ? 'Stopped before installation' : '已在安装前停止';
+        return;
+      }
+      this.installProgress = 85;
+      this.installStage = this.locale === 'en' ? 'Transferring and installing…' : '正在传输并安装到设备…';
       this.log(formatString(s.logInstalling, [this.hapName]));
-      const output: string = await transport.install(target, this.hapPath);
+      await assertHapSha256(path, digest);
+      if ((await transport.udid(target)).trim() !== linkedDevice || this.installCancelRequested) {
+        throw new Error(this.locale === 'en' ? 'Input or device changed; installation stopped.' : '原包或设备已变化，已停止安装。');
+      }
+      const output: string = await transport.install(target, path);
       if (output !== '') {
         this.log(output.trim());
       }
       this.installed = true;
+      this.installProgress = 100;
+      this.installStage = this.locale === 'en' ? 'Installation confirmed' : '已确认安装成功';
       this.message = s.installDone;
       this.log(s.logInstallDone);
     } catch (err) {
@@ -1495,6 +1540,12 @@ struct Index {
     }
   }
 
+  private cancelInstall(): void {
+    if (!this.busy || this.installStage === '' || this.installProgress >= 85) { return; }
+    this.installCancelRequested = true;
+    this.installStage = this.locale === 'en' ? 'Stopping after the current safe step…' : '正在等待当前步骤安全收尾…';
+  }
+
   private async signAndInstall(forceRenew: boolean = false, previous?: RecentApp): Promise<void> {
     const transport: HdcTransport | null = this.transport;
     const signing: SigningService | null = this.signing;
@@ -1503,6 +1554,13 @@ struct Index {
       return;
     }
     if (this.rejectIfStorageUnavailable(false)) {
+      return;
+    }
+    // Legacy entries stay visible, but must never silently renew a replacement package/account.
+    if (previous !== undefined && (!/^[a-f0-9]{64}$/.test(previous.inputSha256 || '') ||
+      !/^[a-f0-9]{64}$/.test(previous.sourceBinding || ''))) {
+      this.error = this.locale === 'en' ? 'Select the original HAP again. This older record has no input/account binding.' :
+        '此旧记录缺少原包或账号绑定，请重新选择原 HAP 后安装。';
       return;
     }
     // 调用前复核目标并锁定本次目标与来源：偏离或未连接直接返回。
@@ -1540,6 +1598,12 @@ struct Index {
       }
       return;
     }
+    const epoch: number = (Number.isSafeInteger(this.installEpoch) ? this.installEpoch : 0) + 1;
+    this.installEpoch = epoch;
+    this.installProgress = 0;
+    this.installStage = '';
+    this.installCancelRequested = false;
+    this.installed = false;
     this.busy = true;
     this.error = '';
     this.message = '';
@@ -1548,17 +1612,21 @@ struct Index {
         signing.invalidateProfile();
       }
       const eventLog: EventLog = (event: string, detail: string): void => {
-        this.handleSigningLog(event, detail);
+        if (epoch === this.installEpoch) { this.handleSigningLog(event, detail); }
       };
       const result: SignResult = await signing.signAndInstall(
         target, this.connectedModel, path, previous ? previous.bundle : this.hapName, eventLog, confirmedSource,
-        previous ? previous.device : '', previous ? previous.bundle : '');
+        previous ? previous.device : '', previous ? previous.bundle : '',
+        (): boolean => this.installCancelRequested || epoch !== this.installEpoch,
+        previous ? (previous.inputSha256 || '') : this.hapDigest, previous ? (previous.sourceBinding || '') : '');
+      if (epoch !== this.installEpoch) { return; }
       this.installed = previous === undefined;
       this.profileExpiresAt = result.expiresAt;
       const file: string = path.substring(path.lastIndexOf('/') + 1);
       if (result.deviceId && /^hap-[0-9]+-[0-9]+[.]hap$/.test(file)) {
         const row: RecentApp = { file: file, bundle: result.bundleName, model: this.connectedModel,
-          device: result.deviceId, expires: result.expiresAt };
+          device: result.deviceId, expires: result.expiresAt,
+          inputSha256: result.inputSha256, sourceBinding: result.sourceBinding };
         const items: RecentApp[] = this.recent.filter((item: RecentApp) =>
           item.device !== row.device || item.bundle !== row.bundle);
         items.unshift(row);
@@ -1571,10 +1639,13 @@ struct Index {
       }
       this.log(this.message);
     } catch (err) {
-      this.error = this.errorText(err as Error, s.signInstallFailed);
+      if (epoch !== this.installEpoch) { return; }
+      if ((err as Error).message === 'YHELPER_INSTALL_CANCELLED') {
+        this.message = this.locale === 'en' ? 'Further signing and installation stopped. Completed materials are preserved.' : '已停止后续签名和安装，已完成的签名材料已保留。';
+        this.error = '';
+      } else { this.error = this.errorText(err as Error, s.signInstallFailed); }
     } finally {
-      this.busy = false;
-      this.refreshSigningState();
+      if (epoch === this.installEpoch) { this.busy = false; this.refreshSigningState(); }
     }
   }
 
@@ -1588,7 +1659,7 @@ struct Index {
           .lineHeight(18)
           .width('100%')
         Button(this.locale === 'en' ? 'Retry' : '重试')
-          .enabled(!this.accountBusy)
+          .enabled(!this.busy && !this.accountBusy)
           .width('100%')
           .height(38)
           .fontSize(13)
@@ -1870,7 +1941,7 @@ struct Index {
   HomeAccountCard() {
     Column({ space: 12 }) {
       Row({ space: 10 }) {
-        SymbolGlyph(this.accountSignedIn() ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
+        SymbolGlyph(this.loggedIn ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
           .fontSize(18)
           .fontColor([this.palette().primary])
         Text(this.strings().homeHuaweiId)
@@ -1882,8 +1953,8 @@ struct Index {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.accountSignedIn()) {
-        Text(this.signingStatusText())
+      if (this.loggedIn) {
+        Text(this.strings().accountStatusLoggedIn)
           .fontSize(13)
           .fontColor(this.palette().primary)
           .width('100%')
@@ -1957,7 +2028,7 @@ struct Index {
         }
       }
 
-      if (!this.accountSignedIn() && this.accountError !== '') {
+      if (!this.loggedIn && this.accountError !== '') {
         Text(this.accountError)
           .fontSize(12.5)
           .fontColor(this.palette().onErrorContainer)
@@ -1965,14 +2036,6 @@ struct Index {
           .padding(12)
           .backgroundColor(this.palette().errorContainer)
           .borderRadius(12)
-        Button(this.strings().homeHuaweiGoSetup)
-          .enabled(!this.busy && !this.accountBusy)
-          .width('100%')
-          .height(44)
-          .backgroundColor(this.palette().surface2)
-          .fontColor(this.palette().fg)
-          .borderRadius(14)
-          .onClick(() => { this.goSettings(); })
       }
     }
     .alignItems(HorizontalAlign.Start)
@@ -2251,7 +2314,9 @@ struct Index {
                 (this.locale === 'en' ? 'Advanced options' : '高级选项'))
                 .backgroundColor(Color.Transparent).fontColor(this.palette().primary)
                 .onClick(() => { this.advanced = !this.advanced; })
-              if (this.advanced) {
+              Column({ space: 6 }) {
+                Text(this.locale === 'en' ? 'Already signed? Install without changing its signature.' : '已有签名的安装包？可保留原签名直接安装。')
+                  .fontSize(12).fontColor(this.palette().muted).width('100%')
                 Button(this.strings().directInstall)
                   .enabled(!this.busy && this.transportAvailable() && !this.targetStale &&
                     this.connectedModel !== '' && this.hapPath !== '')
@@ -2265,16 +2330,25 @@ struct Index {
                   .onClick(() => {
                     this.directInstall();
                   })
-              }
+              }.width('100%')
               if (this.busy) {
-                Row() {
-                  LoadingProgress()
-                    .width(26)
-                    .height(26)
-                    .color(this.palette().primary)
+                Column({ space: 10 }) {
+                  LoadingProgress().width(26).height(26).color(this.palette().primary)
+                  if (this.installStage !== '') {
+                    Text(this.installStage).fontSize(13).fontColor(this.palette().muted).textAlign(TextAlign.Center)
+                    Progress({ value: this.installProgress, total: 100, type: ProgressType.Linear })
+                      .width('90%').color(this.palette().primary)
+                    if (this.installProgress < 85) {
+                      Text(this.locale === 'en' ? 'Cancellation waits for the current materials transaction; no later signing or installation starts.' : '取消会等待当前材料事务安全收尾，不再开始后续签名或安装。')
+                        .fontSize(11).fontColor(this.palette().muted).textAlign(TextAlign.Center)
+                      Button(this.locale === 'en' ? 'Stop further installation' : '停止后续安装')
+                        .enabled(!this.installCancelRequested).height(36).fontSize(12)
+                        .fontColor(this.palette().primary).backgroundColor(this.pillFallback())
+                        .systemMaterial(controlMaterial()).onClick(() => { this.cancelInstall(); })
+                    }
+                  }
                 }
-                .width('100%')
-                .justifyContent(FlexAlign.Center)
+                .width('100%').alignItems(HorizontalAlign.Center)
               }
               if (this.message !== '') {
                 Row({ space: 6 }) {
@@ -2512,7 +2586,7 @@ struct Index {
                 .width('100%')
               Row({ space: 8 }) {
                 Button(this.strings().authModeService)
-                  .enabled(!this.accountBusy && this.storageReady)
+                  .enabled(!this.busy && !this.accountBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(40)
                   .fontSize(12.5)
@@ -2526,7 +2600,7 @@ struct Index {
                     this.switchAuthMode(AUTH_MODE_SERVICE_ACCOUNT);
                   })
                 Button(this.strings().authModeOauth)
-                  .enabled(!this.accountBusy && this.storageReady)
+                  .enabled(!this.busy && !this.accountBusy && this.storageReady)
                   .layoutWeight(1)
                   .height(40)
                   .fontSize(12.5)
@@ -2564,7 +2638,7 @@ struct Index {
                   .onChange((value: string) => {
                     this.saAppIdInput = value;
                   })
-                  .enabled(!this.accountBusy && this.storageReady)
+                  .enabled(!this.busy && !this.accountBusy && this.storageReady)
                   .width('100%')
                   .height(44)
                   .fontSize(14)
@@ -2583,7 +2657,7 @@ struct Index {
                 }
                 Row({ space: 10 }) {
                   Button(this.strings().saveAppId)
-                    .enabled(!this.accountBusy && this.saAppIdInput.trim() !== '' && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.saAppIdInput.trim() !== '' && this.storageReady)
                     .layoutWeight(1)
                     .height(42)
                     .fontSize(13)
@@ -2595,7 +2669,7 @@ struct Index {
                       this.saveAgcAppId();
                     })
                   Button(this.strings().saPickJson)
-                    .enabled(!this.accountBusy && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .layoutWeight(1)
                     .height(42)
                     .fontSize(13)
@@ -2610,7 +2684,7 @@ struct Index {
                 .width('100%')
                 Row({ space: 10 }) {
                   Button(this.strings().saImport)
-                    .enabled(!this.accountBusy && this.saJsonPath !== '' &&
+                    .enabled(!this.busy && !this.accountBusy && this.saJsonPath !== '' &&
                       this.saAppIdInput.trim() !== '')
                     .layoutWeight(1)
                     .height(42)
@@ -2624,7 +2698,7 @@ struct Index {
                     })
                   if (this.saConfigured) {
                     Button(this.strings().saClear)
-                      .enabled(!this.accountBusy && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13)
@@ -2643,7 +2717,7 @@ struct Index {
               } else {
                 if (this.loggedIn) {
                   Button(this.strings().signOut)
-                    .enabled(!this.accountBusy && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(42)
                     .fontSize(14)
@@ -2665,7 +2739,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.clientIdInput = value;
                     })
-                    .enabled(!this.accountBusy && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -2682,7 +2756,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.redirectInput = value;
                     })
-                    .enabled(!this.accountBusy && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -2700,7 +2774,7 @@ struct Index {
                     .onChange((value: string) => {
                       this.oauthSecretInput = value;
                     })
-                    .enabled(!this.accountBusy && this.storageReady)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .width('100%')
                     .height(44)
                     .fontSize(14)
@@ -2711,7 +2785,7 @@ struct Index {
                     .padding({ left: 14, right: 14 })
                   if (this.oauthHasSecret) {
                     Button(this.strings().oauthClearSecret)
-                      .enabled(!this.accountBusy && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
                       .width('100%')
                       .height(38)
                       .fontSize(12.5)
@@ -2725,7 +2799,7 @@ struct Index {
                   }
                   Row({ space: 10 }) {
                     Button(this.strings().saveConfig)
-                      .enabled(!this.accountBusy && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13.5)
@@ -2737,7 +2811,7 @@ struct Index {
                         this.saveAccountConfig(false);
                       })
                     Button(this.strings().signInHuawei)
-                      .enabled(!this.accountBusy && !this.waitingLogin && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && !this.waitingLogin && this.storageReady)
                       .layoutWeight(1)
                       .height(42)
                       .fontSize(13.5)
@@ -2784,7 +2858,7 @@ struct Index {
                       .onChange((value: string) => {
                         this.manualCode = value;
                       })
-                      .enabled(!this.accountBusy && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
                       .width('100%')
                       .height(44)
                       .fontSize(14)
@@ -2794,7 +2868,7 @@ struct Index {
                       .borderRadius(12)
                       .padding({ left: 14, right: 14 })
                     Button(this.strings().confirmLogin)
-                      .enabled(!this.accountBusy && this.manualCode.trim() !== '' && this.storageReady)
+                      .enabled(!this.busy && !this.accountBusy && this.manualCode.trim() !== '' && this.storageReady)
                       .width('100%')
                       .height(42)
                       .fontSize(14)
@@ -3210,7 +3284,7 @@ struct Index {
     Stack() {
       if (this.splashLeaving || !this.splashVisible) {
         // 统一导航：NavPathStack 承载 main/settings，原生返回由 Navigation 消费；
-        // 标题栏使用沉浸材质和滚动渐进模糊。
+        // 标题栏沉浸材质：支持时用 controlMaterial()，否则回退实色 surface2；
         // 安全区：Navigation 忽略上下 SYSTEM 边，内容经 headerHeight()/bottomInset() 单次消费。
         Navigation(this.navPathStack) {
           this.Body()

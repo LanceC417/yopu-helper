@@ -1,11 +1,65 @@
 import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 
 export interface HapInfo {
   uri: string;
   path: string;
   fileName: string;
   size: number;
+  sha256: string;
+}
+
+// API 26 SDK: fileIo.read(Promise) + cryptoFramework.Md.update/digest(Promise).
+// Never materialize a complete HAP in JS memory; bound both input size and each allocation.
+const HASH_CHUNK_BYTES: number = 256 * 1024;
+const MAX_HAP_BYTES: number = 2 * 1024 * 1024 * 1024;
+
+export async function hapSha256(path: string): Promise<string> {
+  if (!canIUse('SystemCapability.Security.CryptoFramework.MessageDigest')) {
+    throw new Error('当前设备不支持安全文件摘要，已停止安装。');
+  }
+  const before: fs.Stat = fs.statSync(path);
+  if (before.size > MAX_HAP_BYTES) { throw new Error('HAP 超过 2 GiB 安全上限，请选择更小的安装包。'); }
+  if (!before.isFile() || !Number.isSafeInteger(before.size) || before.size <= 0) {
+    throw new Error('HAP 文件为空或不是普通文件，请重新选择原包。');
+  }
+  const file: fs.File = await fs.open(path, fs.OpenMode.READ_ONLY);
+  try {
+    const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+    const buffer: ArrayBuffer = new ArrayBuffer(HASH_CHUNK_BYTES);
+    let offset: number = 0;
+    while (offset < before.size) {
+      const requested: number = Math.min(HASH_CHUNK_BYTES, before.size - offset);
+      const count: number = await fs.read(file.fd, buffer, { offset: offset, length: requested });
+      if (!Number.isSafeInteger(count) || count <= 0 || count > requested) {
+        throw new Error('读取 HAP 不完整，请重新选择原包。');
+      }
+      await md.update({ data: new Uint8Array(buffer, 0, count) });
+      offset += count;
+    }
+    const extra: number = await fs.read(file.fd, buffer, { offset: offset, length: 1 });
+    const after: fs.Stat = fs.statSync(path);
+    if (extra !== 0 || after.size !== before.size || after.mtime !== before.mtime ||
+      after.ino !== before.ino || !after.isFile()) {
+      throw new Error('HAP 在校验期间发生变化，请重新选择原包。');
+    }
+    const result: cryptoFramework.DataBlob = await md.digest();
+    if (result.data.length !== 32) { throw new Error('HAP 摘要校验失败。'); }
+    let hex: string = '';
+    for (let i = 0; i < result.data.length; i++) {
+      hex += result.data[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  } finally {
+    await fs.close(file);
+  }
+}
+
+export async function assertHapSha256(path: string, expected: string): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(expected) || await hapSha256(path) !== expected) {
+    throw new Error('原 HAP 已变化或记录缺少摘要，请重新选择原包。');
+  }
 }
 
 export type HapCopyStage = 'copying' | 'verifying';
@@ -79,11 +133,17 @@ export async function pickHap(ctx: common.UIAbilityContext,
     throw new Error('HAP 文件为空。');
   }
 
+  let digest: string = '';
+  try { digest = await hapSha256(path); } catch (err) {
+    removeIfExists(path);
+    throw err as Error;
+  }
   const info: HapInfo = {
     uri: uri,
     path: path,
     fileName: fileName,
-    size: size
+    size: size,
+    sha256: digest
   };
   return info;
 }

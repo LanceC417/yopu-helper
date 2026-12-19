@@ -15,6 +15,7 @@ data class HapInfo(
     val moduleName: String,
     val deviceTypes: List<String>,
     val fileSize: Long,
+    val sha256: String = "",
 )
 
 class HapException(message: String) : Exception(message)
@@ -43,7 +44,10 @@ object HapStore {
             displayName = displayName,
         ) { staging ->
             resolver.openInputStream(uri)?.use { input ->
-                staging.outputStream().use { output -> input.copyTo(output, 1024 * 1024) }
+                staging.outputStream().use { output ->
+                    val buffer=ByteArray(128*1024);var total=0L
+                    while(true) {val n=input.read(buffer);if(n<0)break;total+=n;if(total>com.yopu.helper.service.InstallInputSnapshot.MAX_BYTES)throw HapException("HAP 超过 100 MiB 大小限制。");output.write(buffer,0,n)}
+                }
             } ?: throw HapException("无法读取选择的文件。")
         }
     }
@@ -105,7 +109,11 @@ object HapStore {
                 if (entry.size > MAX_MANIFEST_BYTES) {
                     throw HapException("HAP 清单异常（module.json 过大）。")
                 }
-                val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                val text = zip.getInputStream(entry).use { input ->
+                    val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+                    while(true) {val n=input.read(buffer);if(n<0)break;if(out.size()+n>MAX_MANIFEST_BYTES)throw HapException("HAP 清单异常（module.json 过大）。");out.write(buffer,0,n)}
+                    out.toString("UTF-8")
+                }
                 val root = JSONObject(text)
                 val app = root.optJSONObject("app") ?: root
                 val module = root.optJSONObject("module")
@@ -129,6 +137,7 @@ object HapStore {
                     moduleName = module?.optString("name").orEmpty(),
                     deviceTypes = deviceTypes,
                     fileSize = file.length(),
+                    sha256 = com.yopu.helper.service.InstallInputSnapshot.sha256(file),
                 )
             }
         } catch (e: HapException) {

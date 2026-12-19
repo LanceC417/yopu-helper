@@ -35,6 +35,10 @@ extern "C" int yopu_sign_import_p12(const char* p12_path, const char* password,
 extern "C" int yopu_sign_profile_expiry(const char* profile_path, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_candidate(const char* key_path, const char* cert_path,
+    const char* profile_path, const char* bundle_name, const char* udid, const char* approved_acls_json,
+    unsigned char* output, size_t output_capacity, size_t* output_length,
+    char* error_buffer, size_t error_capacity);
 extern "C" int yopu_sign_verify_material(const char* key_path, const char* cert_path,
                                           char* error_buffer, size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
@@ -47,6 +51,7 @@ extern "C" int yopu_oauth_poll(unsigned char* output, size_t output_capacity,
                                 size_t* output_length, char* error_buffer,
                                 size_t error_capacity);
 extern "C" int yopu_oauth_stop();
+
 
 namespace {
 
@@ -331,6 +336,26 @@ Java_com_yopu_helper_hdc_NativeHdc_profileExpiry(JNIEnv* env, jobject, jstring p
       error.size());
   return CallStringWithResult(env, "解析 Profile 有效期失败", result, output.data(),
                                 output_length, error);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yopu_helper_hdc_NativeHdc_verifyCandidate(JNIEnv* env, jobject,
+    jstring keyPath, jstring certPath, jstring profilePath, jstring bundleName,
+    jstring udid, jstring approvedAclsJson) {
+  UtfString key(env, keyPath), cert(env, certPath), profile(env, profilePath);
+  UtfString bundle(env, bundleName), device(env, udid), acls(env, approvedAclsJson);
+  if (!key.chars || !cert.chars || !profile.chars || !bundle.chars || !device.chars || !acls.chars) {
+    ThrowRuntime(env, "候选验证参数无效");
+    return nullptr;
+  }
+  std::vector<unsigned char> output(OUTPUT_CAPACITY);
+  size_t output_length = 0;
+  std::array<char, ERROR_CAPACITY> error{};
+  const int result = yopu_sign_verify_candidate(key.chars, cert.chars, profile.chars,
+      bundle.chars, device.chars, acls.chars, output.data(), output.size(), &output_length,
+      error.data(), error.size());
+  return CallStringWithResult(env, "候选 Profile 官方签名验证失败", result,
+      output.data(), output_length, error);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
