@@ -34,6 +34,8 @@ pub struct AsyncUsbConnection {
     pub bulk_in: u8,
     pub bulk_out: u8,
     pub max_packet_size: u16,
+    // Global rusb context is borrowed and outlives the connection; never free it here.
+    #[allow(dead_code)]
     context: *mut libusb1_sys::libusb_context,
     stop_events: Arc<AtomicBool>,
     _event_thread: Option<std::thread::JoinHandle<()>>,
@@ -235,7 +237,7 @@ pub async fn connect_usb_device(serial: &str) -> io::Result<AsyncUsbConnection> 
             let desc = device.device_descriptor()
                 .map_err(|e| Error::new(ErrorKind::Other, format!("device descriptor failed: {e}")))?;
 
-            let mut handle = match device.open() {
+            let handle = match device.open() {
                 Ok(h) => h,
                 Err(_) => continue,
             };

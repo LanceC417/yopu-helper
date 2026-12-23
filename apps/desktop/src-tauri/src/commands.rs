@@ -87,6 +87,8 @@ pub struct HdcConfigView {
 #[serde(rename_all = "camelCase")]
 pub struct InstallResult {
     pub signed_hap_path: String,
+    pub original_path: String,
+    pub account_binding: String,
     pub expires_at: i64,
     pub message: String,
 }
@@ -129,8 +131,34 @@ fn sign_tool(state: &AppState) -> AppResult<SignTool> {
     SignTool::discover(configured.as_deref())
 }
 
-/// OAuth 配置优先级：环境变量 > 应用内设置 > 未配置。
-/// client_id 是公共标识而非秘密，但属于具体应用，不能随开源代码分发。
+// The experimental DevEco browser channel is the default for both desktop targets.
+// Keep explicit deployment and existing user configuration ahead of this fallback.
+const BUILTIN_IDE_CLIENT: &str = "deveco.1007";
+
+fn login_client(platform: Option<String>, saved: Option<String>) -> (String, &'static str) {
+    for (value, source) in [(platform, "env"), (saved, "settings")] {
+        if let Some(id) = value.filter(|v| is_configured_client_id(v)) {
+            return (id.trim().to_owned(), source);
+        }
+    }
+    (BUILTIN_IDE_CLIENT.to_owned(), "builtin")
+}
+
+fn platform_client_id() -> AppResult<Option<String>> {
+    let oauth = std::env::var("YOPU_OAUTH_CLIENT_ID").ok()
+        .or_else(|| option_env!("YOPU_OAUTH_CLIENT_ID").map(str::to_owned))
+        .filter(|v| !v.trim().is_empty());
+    let ide = std::env::var("YOPU_DEVECO_APP_ID").ok()
+        .or_else(|| option_env!("YOPU_DEVECO_APP_ID").map(str::to_owned))
+        .filter(|v| !v.trim().is_empty());
+    match (oauth, ide) {
+        (Some(_), Some(_)) => Err(AppError::Other("请仅配置一个华为登录通道。".into())),
+        (None, Some(id)) => Ok(Some(OAuthConfig::new(format!("deveco.{}", id.trim()), None)?.client_id)),
+        (value, None) => Ok(value),
+    }
+}
+
+/// 环境变量 > 应用内设置 > 内置开发工具登录。
 fn oauth_config(state: &AppState) -> AppResult<OAuthConfig> {
     let (stored_id, stored_redirect) = {
         let persisted = state
@@ -142,12 +170,10 @@ fn oauth_config(state: &AppState) -> AppResult<OAuthConfig> {
             persisted.oauth_redirect_uri.clone(),
         )
     };
-    let client_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
-        .ok()
-        .or_else(|| option_env!("YOPU_OAUTH_CLIENT_ID").map(str::to_owned))
-        .filter(|v| !v.trim().is_empty())
-        .or(stored_id)
-        .unwrap_or_default();
+    let (client_id, _) = login_client(platform_client_id()?, stored_id);
+    if client_id.starts_with("deveco.") {
+        return OAuthConfig::new(client_id, None);
+    }
     let redirect_uri = std::env::var("YOPU_OAUTH_REDIRECT_URI")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -173,7 +199,7 @@ pub struct OAuthConfigView {
     pub configured: bool,
     /// 是否已保存 client_secret（只返回值，不回传密钥）
     pub has_client_secret: bool,
-    /// env / settings / unset
+    /// env / settings / builtin
     pub source: String,
 }
 
@@ -198,23 +224,23 @@ fn oauth_config_view(state: &AppState) -> AppResult<OAuthConfigView> {
             persisted.oauth_redirect_uri.clone(),
         )
     };
-    let env_id = std::env::var("YOPU_OAUTH_CLIENT_ID")
-        .ok()
-        .or_else(|| option_env!("YOPU_OAUTH_CLIENT_ID").map(str::to_owned))
-        .map(|v| v.trim().to_string())
-        .filter(|v| is_configured_client_id(v));
+    let (client_id, source) = login_client(platform_client_id()?, stored_id);
+    let ide = client_id.starts_with("deveco.");
+    if ide {
+        let config = OAuthConfig::new(client_id, None)?;
+        return Ok(OAuthConfigView {
+            client_id: Some(config.client_id),
+            redirect_uri: config.redirect_uri,
+            configured: true,
+            has_client_secret: false,
+            source: source.to_owned(),
+        });
+    }
     let env_redirect = std::env::var("YOPU_OAUTH_REDIRECT_URI")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
-    let (client_id, source) = if let Some(id) = env_id {
-        (Some(id), "env")
-    } else if let Some(id) = stored_id.filter(|v| is_configured_client_id(v)) {
-        (Some(id), "settings")
-    } else {
-        (None, "unset")
-    };
     let redirect_uri = env_redirect
         .or(stored_redirect.filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| DEFAULT_REDIRECT_URI.to_string());
@@ -225,8 +251,8 @@ fn oauth_config_view(state: &AppState) -> AppResult<OAuthConfigView> {
         .is_some()
         || load_oauth_client_secret()?.is_some();
     Ok(OAuthConfigView {
-        configured: client_id.is_some(),
-        client_id,
+        configured: true,
+        client_id: Some(client_id),
         redirect_uri,
         has_client_secret,
         source: source.to_string(),
@@ -477,7 +503,10 @@ pub fn set_auth_mode(state: State<'_, AppState>, mode: String) -> AppResult<Serv
 /// 确保 OAuth access_token 有效；过期或临近过期时用 refresh_token 自动续期。
 async fn ensure_oauth_token(state: &AppState, force: bool) -> AppResult<crate::agc::OAuthToken> {
     let mut raw = load_raw_token()?.ok_or(AppError::NotLoggedIn)?;
-    if !force && raw.expires_at > now_unix() + 120 {
+    if !yopu_hdc_bridge::deveco::session_matches(&oauth_config(state)?.client_id, raw.refresh_token.as_deref().unwrap_or("")) {
+        return Err(AppError::NotLoggedIn);
+    }
+    if !force && raw.expires_at > now_unix() && (raw.expires_at > now_unix() + 120 || raw.refresh_token.as_deref().unwrap_or("").is_empty()) {
         // 旧版 token 无本地会话标识：首次升级保存，不更改 token；保存失败则不返回伪稳定身份。
         if raw
             .session_id
@@ -520,11 +549,6 @@ async fn ensure_oauth_token(state: &AppState, force: bool) -> AppResult<crate::a
     Ok(token)
 }
 
-async fn oauth_token_for_use(state: &AppState, force_refresh: bool) -> AppResult<String> {
-    let token = ensure_oauth_token(state, force_refresh).await?;
-    Ok(token.access_token)
-}
-
 /// 构造官方 Connect API 客户端（按当前认证方式选择 Service Account JWT 或 OAuth token）。
 async fn connect_client_for(state: &AppState) -> AppResult<ConnectClient> {
     let http = build_http_client()?;
@@ -538,14 +562,15 @@ async fn connect_client_for(state: &AppState) -> AppResult<ConnectClient> {
             ConnectAuth::ServiceAccount { jwt },
         ))
     } else {
-        let access_token = oauth_token_for_use(state, false).await?;
-        Ok(ConnectClient::new(
-            http,
-            ConnectAuth::OAuth {
-                access_token,
-                team_id: None,
-            },
-        ))
+        let token = ensure_oauth_token(state, false).await?;
+        let id = oauth_config(state)?.client_id;
+        let client = ConnectClient::new(http, ConnectAuth::OAuth {
+            access_token: token.access_token, team_id: None,
+        });
+        if id.starts_with("deveco.") {
+            return Ok(client.with_ide(id, token.refresh_token.ok_or(AppError::NotLoggedIn)?));
+        }
+        Ok(client)
     }
 }
 
@@ -601,6 +626,9 @@ pub async fn discover_devices(
     state: State<'_, AppState>,
     hdc_path: Option<String>,
 ) -> AppResult<Vec<DeviceInfo>> {
+    if current_auth_mode(&state) != "oauth" || load_token()?.is_none() {
+        return Err(AppError::NotLoggedIn);
+    }
     let hdc = hdc_client(&state, hdc_path)?;
     hdc.list_devices().await
 }
@@ -797,6 +825,7 @@ pub async fn connect_wireless(
     state: State<'_, AppState>,
     address: String,
 ) -> AppResult<DeviceInfo> {
+    require_personal_session(state.inner()).await?;
     let hdc = hdc_client(&state, None)?;
     hdc.connect_wireless(&address).await
 }
@@ -915,6 +944,12 @@ fn finish_loopback_oauth(
             }
             Err(e) => break Err(format!("接收登录回调失败：{e}")),
         };
+        if config.client_id.starts_with("deveco.") {
+            if let Some(result) = yopu_hdc_bridge::oauth_callback::ide_callback(&mut stream, &expected_state) {
+                break result;
+            }
+            continue;
+        }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
         let mut buf = [0u8; 8192];
         let n = stream.read(&mut buf).unwrap_or(0);
@@ -996,6 +1031,9 @@ fn finish_loopback_oauth(
     };
     let result = match outcome {
         Ok(code) => tauri::async_runtime::block_on(async move {
+            if oauth_config(state_inner)?.client_id != config.client_id {
+                return Err(AppError::NotLoggedIn);
+            }
             let client = AgcClient::new(config)?;
             let token = client.exchange_code(&code).await?;
             store_token(&token)
@@ -1010,7 +1048,13 @@ fn finish_loopback_oauth(
                 guard.auth_mode = Some("oauth".into());
             }
             reset_online_material_identity(state_inner);
-            emit_oauth_result(&app, true, None)
+            emit_oauth_result(&app, true, None);
+            // Only return to the app once the authenticated session is saved.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
         }
         Err(e) => emit_oauth_result(&app, false, Some(e.to_string())),
     }
@@ -1081,6 +1125,9 @@ pub async fn exchange_oauth_code(state: State<'_, AppState>, code: String) -> Ap
         state.inner(),
         "签名申请、签名、安装或材料变更正在进行，请完成后再登录。",
     )?;
+    if oauth_config(state.inner())?.client_id.starts_with("deveco.") {
+        return Err(AppError::OauthFailed("请通过系统浏览器完成登录。".into()));
+    }
     let client = AgcClient::new(oauth_config(state.inner())?)?;
     let token = client.exchange_code(&code).await?;
     store_token(&token)?;
@@ -1119,19 +1166,16 @@ pub fn logout_oauth(state: State<'_, AppState>) -> AppResult<()> {
     state.save_persisted()
 }
 
-/// 是否已有可用认证（Service Account 凭据，或可用的 OAuth 登录/续期令牌）。
+/// 仅个人华为账号登录有效，必要时先续期。
 #[tauri::command]
 pub async fn has_session(state: State<'_, AppState>) -> AppResult<bool> {
-    if current_auth_mode(state.inner()) == "service_account" {
-        let configured = state
-            .persisted
-            .lock()
-            .map(|p| p.service_account_configured)
-            .unwrap_or(false);
-        return Ok(configured && load_service_account_json()?.is_some());
+    if current_auth_mode(state.inner()) != "oauth" || oauth_config(state.inner()).is_err() {
+        return Ok(false);
     }
-    if load_token()?.is_some() {
-        return Ok(true);
+    if let Some(token) = load_token()? {
+        return Ok(!token.access_token.trim().is_empty() && yopu_hdc_bridge::deveco::session_matches(
+            &oauth_config(state.inner())?.client_id, token.refresh_token.as_deref().unwrap_or(""),
+        ));
     }
     let has_refresh = load_raw_token()?.and_then(|t| t.refresh_token).is_some();
     if !has_refresh {
@@ -1242,6 +1286,13 @@ fn current_online_auth_tag(state: &AppState) -> String {
         let Some(token) = load_raw_token().ok().flatten() else {
             return "oauth:unknown".into();
         };
+        if client_id.starts_with("deveco.") {
+            return yopu_hdc_bridge::deveco::signing_owner(
+                &client_id,
+                token.refresh_token.as_deref().unwrap_or(""),
+            ).map(|owner| format!("oauth:{client_id}:{owner}"))
+                .unwrap_or_else(|| "oauth:unknown".to_owned());
+        }
         oauth_principal_tag(&client_id, &token)
     }
 }
@@ -1541,7 +1592,9 @@ fn find_reusable_certificate(
     };
     if meta.principal != snapshot.principal
         || meta.auth_mode != snapshot.auth_mode
-        || meta.app_id != snapshot.app_id
+        || (meta.app_id != snapshot.app_id
+            && !(snapshot.principal.starts_with("oauth:deveco.")
+                && yopu_hdc_bridge::deveco::same_certificate_team(&meta.app_id, &snapshot.app_id)))
         || meta.cert_not_after <= now
         || meta.cert_id.trim().is_empty()
     {
@@ -1641,13 +1694,13 @@ async fn generate_online_candidate(
     staged: &SigningPaths,
     snapshot: &OnlineSnapshot,
     device: &DeviceInfo,
+    bundle: &str,
     tool: &SignTool,
     now: i64,
 ) -> AppResult<(crate::online_store::OnlineMeta, String)> {
     let home = state.signing_dir();
     let reusable = find_reusable_certificate(state, snapshot, now)?;
-    client.register_device(&device.udid, &device.model).await?;
-    let device_id = client.find_device_id(&device.udid).await?;
+    let device_id = client.ensure_device(&device.udid, &device.model).await?;
 
     let (mut key_password, mut issued, mut used_reused_cert) = if let Some(old) = reusable {
         let resolved = crate::online_store::resolve_online(&home)
@@ -1694,6 +1747,14 @@ async fn generate_online_candidate(
         Err(err) => return Err(err),
     };
     let _ = used_reused_cert;
+    let check = crate::sign::verify_imported_keystore(
+        &staged.keystore, KEY_ALIAS, &key_password, &staged.cert,
+    )?;
+    yopu_hdc_bridge::signing::check_profile_identity(
+        &profile.profile_content, &check.leaf_der, Some(&device.udid),
+    ).map_err(AppError::SignFailed)?;
+    yopu_hdc_bridge::signing::check_profile_bundle(&profile.profile_content, bundle)
+        .map_err(AppError::SignFailed)?;
     finish_online_candidate(staged, snapshot, profile, issued, key_password, now)
 }
 
@@ -1740,6 +1801,7 @@ async fn prepare_signing_locked(
     device: &DeviceInfo,
     force_refresh: bool,
     bundle: &str,
+    expected_account: Option<&str>,
 ) -> AppResult<SigningMaterial> {
     require_device(device)?;
     let tool = sign_tool(state)?;
@@ -1766,6 +1828,12 @@ async fn prepare_signing_locked(
         app_id,
         device_hash: crate::sign::sha256_hex(device.udid.as_bytes()),
     };
+    if force_refresh && expected_account != Some(&history_binding(&snapshot)) {
+        return Err(AppError::Other("账号或应用授权已变化，请重新选择安装包。".into()));
+    }
+    if hdc_client(state, None)?.device_info(&device.target).await?.udid != device.udid {
+        return Err(AppError::Other("设备已变化，已停止申请。".into()));
+    }
     // 普通调用允许复用已校验缓存；用户明确点击“立即续期”时跳过命中，
     // 重新申请 Profile（仍可复用同一账号/应用下仍有效的证书与密钥）。
     if !force_refresh {
@@ -1791,7 +1859,7 @@ async fn prepare_signing_locked(
     };
     let now = now_unix();
     let generated =
-        generate_online_candidate(state, &client, &staged, &snapshot, device, &tool, now).await;
+        generate_online_candidate(state, &client, &staged, &snapshot, device, bundle, &tool, now).await;
     let (meta, key_password) = match generated {
         Ok(value) => value,
         Err(err) => {
@@ -1870,6 +1938,47 @@ pub fn parse_hap(path: String) -> AppResult<HapInfo> {
 }
 
 /// 按选定的 HAP 自动准备签名并安装，进度通过 install-progress 事件推送。
+fn history_binding(snapshot: &OnlineSnapshot) -> String {
+    crate::sign::sha256_hex(format!("history-v2|{}|{}|{}", snapshot.principal,
+        snapshot.app_id, snapshot.device_hash).as_bytes())
+}
+
+async fn require_personal_session(state: &AppState) -> AppResult<String> {
+    if current_auth_mode(state) != "oauth" {
+        return Err(AppError::NotLoggedIn);
+    }
+    let client = oauth_config(state)?;
+    let token = ensure_oauth_token(state, false).await?;
+    if token.access_token.trim().is_empty() || token.expires_at <= now_unix() {
+        return Err(AppError::NotLoggedIn);
+    }
+    let tag = oauth_principal_tag(&client.client_id, &token);
+    Ok(crate::sign::sha256_hex(tag.as_bytes()))
+}
+
+// Use a content-addressed private copy for installation and subsequent renewals.
+// Never overwrite the user's download, even if an old cache entry is corrupt.
+fn retained_package(dir: &Path, source: &str, hap: &HapInfo) -> AppResult<String> {
+    let cache = dir.join("packages");
+    std::fs::create_dir_all(&cache)?;
+    let saved = cache.join(format!("{}.hap", hap.sha256));
+    let path = saved.to_string_lossy().into_owned();
+    if saved.is_file() && parse_hap_file(&path).is_ok_and(|cached| cached.sha256 == hap.sha256) {
+        return Ok(path);
+    }
+    let temp = cache.join(format!("{}.hap", generate_oauth_state()));
+    let result = (|| -> AppResult<()> {
+        std::fs::copy(source, &temp)?;
+        if parse_hap_file(&temp.to_string_lossy())?.sha256 != hap.sha256 {
+            return Err(AppError::InvalidHap("原安装包已变化，请重新选择。".into()));
+        }
+        std::fs::rename(&temp, &saved)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&temp); }
+    result.map(|_| path)
+}
+
 #[tauri::command]
 pub async fn sign_and_install(
     app: AppHandle,
@@ -1878,14 +1987,20 @@ pub async fn sign_and_install(
     hap_path: String,
     expected_hash: String,
     force_refresh: Option<bool>,
+    expected_account: Option<String>,
 ) -> AppResult<InstallResult> {
     // 防重入：申请、签名和安装共享同一操作锁；重复点击不会重复提交安装/远程申请。
     let _operation = state.inner().operations.try_lock().map_err(|_| {
         AppError::Other("已有签名申请、签名或安装任务正在进行，请等待完成后再试。".into())
     })?;
     // 先校验包、设备与登录态，避免签到一半才发现问题
+    let account_binding = require_personal_session(state.inner()).await?;
+    let renewing = force_refresh.unwrap_or(false);
+    if renewing && expected_account.is_none() {
+        return Err(AppError::Other("无法确认原安装账号，请重新选择安装包。".into()));
+    }
     require_device(&device)?;
-    let hap = parse_hap_file(&hap_path)?;
+    let mut hap = parse_hap_file(&hap_path)?;
     if hap.sha256 != expected_hash {
         return Err(AppError::InvalidHap(
             "原安装包已变化，请重新选择并确认版本。".into(),
@@ -1894,6 +2009,23 @@ pub async fn sign_and_install(
     let hdc = hdc_client(&state, None)?;
     if hdc.device_info(&device.target).await?.udid != device.udid {
         return Err(AppError::Other("目标设备已变化，请重新连接。".into()));
+    }
+    let hap_path = retained_package(&state.data_dir, &hap_path, &hap)?;
+    hap.path.clone_from(&hap_path);
+    if !renewing && yopu_hdc_bridge::signing::use_original_signature(&hap_path, &device.udid)
+        .map_err(AppError::InvalidHap)? {
+        emit_progress(&app, "install", 60, "正在保留原签名安装…");
+        if require_personal_session(state.inner()).await? != account_binding
+            || hdc.device_info(&device.target).await?.udid != device.udid
+            || parse_hap_file(&hap_path)? != hap {
+            return Err(AppError::Other("账号、设备或文件已变化，请重新确认。".into()));
+        }
+        hdc.install(&device.target, &hap_path).await?;
+        emit_progress(&app, "done", 100, "安装完成");
+        return Ok(InstallResult {
+            original_path: hap_path.clone(), signed_hap_path: hap_path, account_binding,
+            expires_at: 0, message: format!("已保留原签名安装到 {}。", device.model),
+        });
     }
     let (source, imported_alias) = {
         let persisted = state
@@ -1909,8 +2041,12 @@ pub async fn sign_and_install(
         )
     };
     let imported = source == "imported";
+    if imported && renewing {
+        return Err(AppError::Other("导入的签名不能在线续签。".into()));
+    }
     // 在线签名只能读取已原子提交且实际通过校验的版本；后端独立复核账号、
     // 认证方式、appId、目标设备、证书/私钥和 Profile，不依赖前端按钮状态。
+    let mut history_account = String::new();
     let verified_online = if imported {
         None
     } else {
@@ -1920,9 +2056,11 @@ pub async fn sign_and_install(
             &device,
             force_refresh.unwrap_or(false),
             &hap.bundle_name,
+            expected_account.as_deref(),
         )
         .await?;
         let snapshot = online_snapshot(state.inner(), &device)?;
+        history_account = history_binding(&snapshot);
         if parse_hap_file(&hap_path)? != hap || prepared.profile_expires_at <= now_unix() {
             return Err(AppError::Other(
                 "安装包已变化或签名已过期，请重新选择。".into(),
@@ -1982,10 +2120,16 @@ pub async fn sign_and_install(
 
     let verified_expiry =
         crate::sign::validate_profile_bytes(&std::fs::read(&paths.profile)?, now_unix())?;
+    let check = crate::sign::validate_materials_for_use(&paths, &alias, &key_password, now_unix())?;
+    yopu_hdc_bridge::signing::check_profile_identity(&std::fs::read(&paths.profile)?, &check.leaf_der, Some(&device.udid))
+        .map_err(AppError::SignFailed)?;
     emit_progress(&app, "sign", 20, "正在签名…");
     tool.sign_hap(&paths, &alias, &key_password, &hap_path, &out_path)
         .await?;
 
+    if require_personal_session(state.inner()).await? != account_binding {
+        return Err(AppError::NotLoggedIn);
+    }
     emit_progress(&app, "install", 60, "正在安装到设备…");
     if hdc.device_info(&device.target).await?.udid != device.udid {
         return Err(AppError::Other("目标设备已变化，未发送安装包。".into()));
@@ -1995,6 +2139,8 @@ pub async fn sign_and_install(
 
     emit_progress(&app, "done", 100, "安装完成");
     Ok(InstallResult {
+        original_path: hap_path,
+        account_binding: history_account,
         expires_at: verified_expiry,
         signed_hap_path: out_path.to_string_lossy().to_string(),
         message: format!(
@@ -2410,6 +2556,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn login_defaults_to_ide_and_respects_explicit_clients() {
+        let default = ("deveco.1007".to_owned(), "builtin");
+        assert_eq!(login_client(None, None), default);
+        let placeholder = Some("TODO_REPLACE_WITH_CLIENT_ID".to_owned());
+        assert_eq!(login_client(Some(" ".into()), placeholder), default);
+        let saved = Some(" saved ".to_owned());
+        assert_eq!(login_client(None, saved.clone()), ("saved".into(), "settings"));
+        assert_eq!(login_client(Some("custom".into()), saved), ("custom".into(), "env"));
+    }
+
+    #[test]
     fn loopback_callback_accepts_local_http() {
         let cb = parse_loopback_callback("http://127.0.0.1:17840/callback").unwrap();
         assert_eq!(cb.port, 17840);
@@ -2431,6 +2588,28 @@ mod tests {
     }
 
     /// P1-01 回归：设备无效时直接报错（本地预检，不触网）。
+    #[test]
+    fn retained_hap_survives_removing_the_download_and_checks_hash() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(generate_oauth_state());
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("download.hap");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&source).unwrap());
+        zip.start_file("module.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(br#"{"app":{"bundleName":"com.example.sample"},"module":{"name":"entry"}}"#).unwrap();
+        zip.finish().unwrap();
+        let path = source.to_str().unwrap();
+        let hap = parse_hap_file(path).unwrap();
+        let saved = retained_package(&dir, path, &hap).unwrap();
+        std::fs::remove_file(source).unwrap();
+        let copy = parse_hap_file(&saved).unwrap();
+        assert_eq!(copy.sha256, hap.sha256);
+        assert_eq!(retained_package(&dir, &saved, &copy).unwrap(), saved);
+        std::fs::write(&saved, b"not a package").unwrap();
+        assert!(retained_package(&dir, &saved, &hap).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn device_precheck_rejects_blank_target() {
         let bad = DeviceInfo {
@@ -2901,7 +3080,10 @@ mod tests {
             .output()
             .unwrap();
         assert!(exported.status.success(), "keytool -exportcert failed");
-        let json = format!("{{\"validity\":{{\"not-after\":{profile_not_after}}}}}");
+        let json = serde_json::json!({
+            "type":"debug", "validity":{"not-before":1,"not-after":profile_not_after},
+            "bundle-info":{"development-certificate":std::fs::read_to_string(&cert).unwrap()}
+        }).to_string();
         std::fs::write(&profile, crate::sign::cms_wrap(json.as_bytes())).unwrap();
         std::fs::write(&csr, b"SYNTHETIC-TEST-CSR").unwrap();
         RestoreMaterialFiles {

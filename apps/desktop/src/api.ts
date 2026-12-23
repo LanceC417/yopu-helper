@@ -74,6 +74,8 @@ export interface ImportSigningInput {
 }
 
 export interface InstallResult {
+  accountBinding: string;
+  originalPath: string;
   signedHapPath: string;
   expiresAt: number;
   message: string;
@@ -85,7 +87,7 @@ export interface OAuthConfigView {
   redirectUri: string;
   configured: boolean;
   hasClientSecret: boolean;
-  source: "env" | "settings" | "unset";
+  source: "env" | "settings" | "builtin" | "unset";
 }
 
 export interface ServiceAccountView {
@@ -212,8 +214,8 @@ export const api = {
   parseHap: (path: string) => invoke<HapInfo>("parse_hap", { path }),
 
   /** 签名并安装到设备 */
-  signAndInstall: (device: DeviceInfo, hapPath: string, expectedHash: string, forceRefresh = false) =>
-    invoke<InstallResult>("sign_and_install", { device, hapPath, expectedHash, forceRefresh }),
+  signAndInstall: (device: DeviceInfo, hapPath: string, expectedHash: string, forceRefresh = false, expectedAccount?: string) =>
+    invoke<InstallResult>("sign_and_install", { device, hapPath, expectedHash, forceRefresh, expectedAccount }),
 
   /** 续期状态检查 */
   checkRenewal: () => invoke<RenewalStatus>("check_renewal"),

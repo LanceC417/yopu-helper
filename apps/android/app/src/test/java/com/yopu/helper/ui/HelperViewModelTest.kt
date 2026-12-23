@@ -7,6 +7,25 @@ import org.junit.Test
 
 class HelperViewModelTest {
     @Test
+    fun packageRequiresLoginAndCurrentDevice() {
+        val vm = HelperViewModel()
+        assertFalse(vm.canPickPackage(true))
+        vm.editAddress("A")
+        vm.confirmDevice("A", DeviceInfo("A", "phone"), "one")
+        assertFalse(vm.canPickPackage(false))
+        assertTrue(vm.canPickPackage(true))
+        assertTrue(vm.matchesDevice("one"))
+        assertFalse(vm.matchesDevice("two"))
+        vm.hapFileState.value = java.io.File("pending.hap")
+        vm.editAddress("B")
+        assertFalse(vm.canPickPackage(true))
+        vm.confirmDevice("B", DeviceInfo("B", "phone"), "two")
+        assertTrue(vm.hapFileState.value == null)
+        vm.clearTarget()
+        assertFalse(vm.canPickPackage(true))
+    }
+
+    @Test
     fun connectionChangeClearsStaleInstallPhaseAndLabelsNeverContainDetails() {
         val vm = HelperViewModel()
         vm.installationStageState.value = InstallationStage.FAILED

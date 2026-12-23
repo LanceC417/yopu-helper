@@ -4,7 +4,7 @@ use base64::Engine;
 use hdc_protocol::config::{
     get_version, AuthType, ConnStatus, ConnectType, HdcCommand, MessageLevel, TaskMessage,
     AUTH_TYPE_SSL_TLS_PSK, BANNER_SIZE, ENV_ENCRYPT_CHANNEL, ENV_SERVER_HEARTBEAT,
-    FEATURE_ENCRYPT_TCP, FEATURE_HEARTBEAT, HANDSHAKE_MESSAGE, HDC_HOST_DAEMON_BUF_SEPARATOR,
+    FEATURE_ENCRYPT_TCP, FEATURE_HEARTBEAT, HANDSHAKE_MESSAGE,
     HEARTBEAT_INTERVAL, KEY_MAX_SIZE, MAX_SIZE_IOBUF,
 };
 use hdc_protocol::encrypt::PskCipher;
@@ -23,6 +23,8 @@ use zip::ZipArchive;
 
 static FORWARD_LISTEN_IP: OnceLock<String> = OnceLock::new();
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 pub fn set_forward_listen_ip(ip: String) {
     let _ = FORWARD_LISTEN_IP.set(ip);
 }
@@ -44,6 +46,8 @@ pub struct DaemonInfo {
     pub conn_type: ConnectType,
     pub conn_status: ConnStatus,
     pub dev_name: String,
+    // Upstream daemon metadata retained for host compatibility.
+    #[allow(dead_code)]
     pub version: String,
 }
 
@@ -130,6 +134,8 @@ impl ConnectMap {
         }
     }
 
+    // Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+    #[allow(dead_code)]
     pub async fn get_connect_key(&self, session_id: u32) -> Option<String> {
         let guard = self.inner.read().await;
         for (key, info) in guard.map.iter() {
@@ -180,6 +186,8 @@ impl ConnectMap {
         list
     }
 
+    // Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+    #[allow(dead_code)]
     pub async fn get_first_connected_key(&self) -> Option<String> {
         let guard = self.inner.read().await;
         for (key, info) in guard.map.iter() {
@@ -512,6 +520,8 @@ impl UsbMap {
 // Server main logic
 // ============================================================================
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 pub async fn run_server_mode(
     addr_str: &str,
     connect_map: ConnectMap,
@@ -785,7 +795,7 @@ async fn handle_client(
 ///   3. Commands: [4-byte BE length][command string][\0]
 ///   4. Responses: [4-byte BE length][data]
 async fn handle_deveco_client(
-    mut stream: TcpStream,
+    stream: TcpStream,
     connect_map: ConnectMap,
     tcp_map: TcpMap,
     usb_map: UsbMap,
@@ -1120,7 +1130,7 @@ async fn forward_command_to_daemon(
         Ok(s) => s,
         Err(e) => return format!("[Fail]Failed to accept loopback: {e}\r\n"),
     };
-    let (server_rd, server_wr) = server_stream.into_split();
+    let (_server_rd, server_wr) = server_stream.into_split();
 
     // Register the server writer as this virtual channel
     tcp_map.start_channel(channel_id, server_wr).await;
@@ -1175,6 +1185,8 @@ async fn forward_command_to_daemon(
     String::from_utf8_lossy(&output).to_string()
 }
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 async fn read_loopback_output(
     mut rd: tokio::net::tcp::OwnedReadHalf,
     output: &mut Vec<u8>,
@@ -1287,6 +1299,8 @@ async fn get_default_connect_key(connect_map: &ConnectMap) -> Option<String> {
 
 /// Legacy simple forwarder for commands that do not need dispatch_task interactions.
 /// Prefer forward_command_to_daemon for new commands.
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 async fn forward_simple_command(
     connect_map: &ConnectMap,
     tcp_map: TcpMap,
@@ -2112,7 +2126,7 @@ async fn remove_forward_entry(
     usb_map: &UsbMap,
     forward_map: &ForwardMap,
     connect_key_filter: &str,
-    request_channel_id: u32,
+    _request_channel_id: u32,
     spec: &str,
 ) -> io::Result<String> {
     let mut guard = forward_map.lock().await;
@@ -2640,6 +2654,8 @@ async fn start_tcp_daemon_session(
 // Server process management
 // ============================================================================
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 pub async fn server_fork(addr: &str, log_level: usize, forward_listen_ip: &str) {
     let current_exe = match std::env::current_exe() {
         Ok(path) => path.display().to_string(),
@@ -2690,6 +2706,8 @@ pub async fn server_fork(addr: &str, log_level: usize, forward_listen_ip: &str) 
     }
 }
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 pub async fn server_kill() {
     let pids = get_process_pids().await;
     for pid in pids {
@@ -2711,8 +2729,13 @@ pub async fn server_kill() {
     println!("Kill server finish");
 }
 
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 async fn get_process_pids() -> Vec<u32> {
+    #[cfg(target_os = "windows")]
     let mut pids = Vec::new();
+    #[cfg(not(target_os = "windows"))]
+    let pids = Vec::new();
     #[cfg(target_os = "windows")]
     {
         let output = std::process::Command::new("tasklist").output();
@@ -2929,6 +2952,8 @@ fn resolve_file_paths(params: &[String]) -> io::Result<(String, String)> {
 }
 
 /// Send a TaskMessage via USB and wait for a specific response command.
+// Retained upstream host/CLI compatibility entry; the in-process helper does not call it.
+#[allow(dead_code)]
 async fn usb_send_and_wait(
     usb_map: &UsbMap,
     session_id: u32,
@@ -3373,6 +3398,7 @@ pub fn classify_app_finish(payload: &[u8]) -> (u8, InstallOutcome, String) {
     (mode, outcome, message)
 }
 
+#[cfg(test)]
 fn app_install_succeeded(status: u8, message: &str) -> bool {
     // Kept for the existing regression test. The daemon status byte is
     // ambiguous across builds, so only the explicit bm receipt counts.
@@ -4386,7 +4412,7 @@ async fn handle_server_forward(
 
     let (listener, _ctx_id, daemon_remote_spec) = match handshake {
         Ok(v) => v,
-        Err(e) if is_debug_forward => {
+        Err(_e) if is_debug_forward => {
             info!("Using ForwardInit flow for debug forward: {remote_spec}");
 
             // ForwardInit flow plus follow-up ForwardCheck for ark:/jdwp:.
@@ -5693,7 +5719,7 @@ async fn start_usb_session(
                                 if let Ok(signature) =
                                     crate::auth::rsa_sign_challenge(&daemon_hs.buf)
                                 {
-                                    let mut reply_hs = SessionHandShake {
+                                    let reply_hs = SessionHandShake {
                                         banner: HANDSHAKE_MESSAGE.to_string(),
                                         auth_type: AuthType::Signature as u8,
                                         session_id,

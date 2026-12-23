@@ -30,11 +30,14 @@ object ProvisionPolicy {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    /**
-     * 认证主体标识：账号模式 + 稳定身份 + 登录会话指纹。
-     * OAuth 的 fingerprint 来自 AuthService 加密保存的本地登录会话标识：普通 token 续期
-     * 不变，换号或重新授权创建新会话；client_id 本身无法区分不同用户，token 明文不入缓存。
-     */
+    fun sameCertificateTeam(old: String, current: String): Boolean {
+        if (!old.startsWith("ide:") && !current.startsWith("ide:")) return true
+        val key = Regex("ide:([0-9]{1,64}):[A-Za-z0-9_.]{1,128}")
+        val team = key.matchEntire(old)?.groupValues?.get(1) ?: return false
+        return team == key.matchEntire(current)?.groupValues?.get(1)
+    }
+
+    /** 开发工具按已验证的用户身份绑定材料，普通 OAuth 按登录会话绑定。 */
     fun principalKeyOf(mode: String, clientId: String, saKeyId: String, sessionFingerprint: String): String =
         if (mode == AUTH_MODE_SERVICE_ACCOUNT) {
             "sa:" + saKeyId.trim()

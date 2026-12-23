@@ -37,6 +37,8 @@ interface HdcClient {
         profilePath: String,
     ): String
 
+    suspend fun installRoute(hapPath: String, udid: String): String = error("缺少安装包检查组件")
+    suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String): Unit = error("缺少授权检查组件")
     suspend fun hapBundleName(hapPath: String): String
 
     suspend fun importP12(p12Path: String, password: String, keyOut: String, certOut: String)
@@ -52,6 +54,7 @@ interface HdcClient {
         throw HdcException("原生候选验证不可用。")
     }
 
+    suspend fun ideStep(payload: String): String = error("开发工具接口不可用。")
     suspend fun serviceAccountJwt(credentialJson: String): String
 
     fun oauthStart(port: Int, callbackPath: String, expectedState: String)
@@ -85,6 +88,8 @@ object NativeHdc {
         profilePath: String,
     ): String
 
+    external fun installRoute(hapPath: String, udid: String): String
+    external fun verifyProfile(keyPath: String, certPath: String, profilePath: String): String
     external fun hapBundleName(hapPath: String): String
 
     external fun importP12(p12Path: String, password: String, keyOut: String, certOut: String): String
@@ -97,6 +102,7 @@ object NativeHdc {
         bundleName: String, udid: String, approvedAclsJson: String): String
 
 
+    external fun ideStep(payload: String): String
     external fun serviceAccountJwt(credentialJson: String): String
 
     external fun oauthStart(port: Int, callbackPath: String, expectedState: String)
@@ -165,6 +171,16 @@ class NativeHdcClient(context: Context) : HdcClient {
         }
     }
 
+    override suspend fun installRoute(hapPath: String, udid: String): String = withContext(Dispatchers.IO) {
+        mutex.withLock { NativeHdc.installRoute(hapPath, udid) }
+    }
+
+    override suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String) {
+        withContext(Dispatchers.IO) {
+            mutex.withLock { NativeHdc.verifyProfile(keyPath, certPath, profilePath) }
+        }
+    }
+
     override suspend fun hapBundleName(hapPath: String): String = withContext(Dispatchers.IO) {
         mutex.withLock {
             NativeHdc.hapBundleName(hapPath).trim()
@@ -203,6 +219,7 @@ class NativeHdcClient(context: Context) : HdcClient {
             }
         }
 
+    override suspend fun ideStep(payload: String): String = NativeHdc.ideStep(payload)
     override suspend fun serviceAccountJwt(credentialJson: String): String =
         withContext(Dispatchers.IO) {
             mutex.withLock {

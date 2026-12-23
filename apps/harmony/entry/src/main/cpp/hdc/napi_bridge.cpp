@@ -27,6 +27,11 @@ extern "C" int yopu_sign_hap(const char* input_hap, const char* output_hap,
                               const char* key_path, const char* cert_path,
                               const char* profile_path, char* error_buffer,
                               size_t error_capacity);
+extern "C" int yopu_hap_install_route(const char* udid, const char* hap_path,
+    unsigned char* output, size_t output_capacity, size_t* output_length,
+    char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_profile(const char* profile_path, const char* key_path,
+    const char* cert_path, char* error_buffer, size_t error_capacity);
 extern "C" int yopu_hap_bundle_name(const char* hap_path, unsigned char* output,
                                      size_t output_capacity, size_t* output_length,
                                      char* error_buffer, size_t error_capacity);
@@ -44,6 +49,9 @@ extern "C" int yopu_sign_verify_candidate(const char* key_path, const char* cert
                                           unsigned char* output, size_t output_capacity,
                                           size_t* output_length, char* error_buffer,
                                           size_t error_capacity);
+extern "C" int yopu_ide_step(const char* credential_json, unsigned char* output,
+                                        size_t output_capacity, size_t* output_length,
+                                        char* error_buffer, size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
@@ -89,8 +97,11 @@ enum class TaskKind {
   BundleName,
   ImportP12,
   ProfileExpiry,
+  InstallRoute,
+  VerifyProfile,
   VerifyMaterial,
   VerifyCandidate,
+  IdeStep,
   ServiceAccountJwt,
 };
 
@@ -158,6 +169,16 @@ void Execute(napi_env, void* data) {
           task->arg0.c_str(), task->output.data(), task->output.size(),
           &task->output_length, task->error.data(), task->error.size());
       break;
+    case TaskKind::InstallRoute:
+      task->result = yopu_hap_install_route(
+          task->arg1.c_str(), task->arg0.c_str(), task->output.data(), task->output.size(),
+          &task->output_length, task->error.data(), task->error.size());
+      break;
+    case TaskKind::VerifyProfile:
+      task->result = yopu_sign_verify_profile(
+          task->arg2.c_str(), task->arg0.c_str(), task->arg1.c_str(),
+          task->error.data(), task->error.size());
+      break;
     case TaskKind::VerifyMaterial:
       task->result = yopu_sign_verify_material(
           task->arg0.c_str(), task->arg1.c_str(), task->error.data(), task->error.size());
@@ -168,6 +189,11 @@ void Execute(napi_env, void* data) {
           task->arg3.c_str(), task->arg4.c_str(), task->arg5.c_str(),
           task->output.data(), task->output.size(), &task->output_length,
           task->error.data(), task->error.size());
+      break;
+    case TaskKind::IdeStep:
+      task->result = yopu_ide_step(
+          task->arg0.c_str(), task->output.data(), task->output.size(),
+          &task->output_length, task->error.data(), task->error.size());
       break;
     case TaskKind::ServiceAccountJwt:
       task->result = yopu_service_account_jwt(
@@ -366,6 +392,20 @@ napi_value ProfileExpiry(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+napi_value IdeStep(napi_env env, napi_callback_info info) {
+  napi_value args[1]{};
+  if (!ReadArgs(env, info, 1, args)) return nullptr;
+  auto* state = new HdcWork();
+  state->kind = TaskKind::IdeStep;
+  if (!ReadStringLimited(env, args[0], state->arg0, 256 * 1024)) {
+    delete state;
+    napi_throw_type_error(env, nullptr, "参数无效");
+    return nullptr;
+  }
+  napi_value promise = nullptr;
+  if (!QueueWork(env, state, "yopuIdeStep", &promise)) return nullptr;
+  return promise;
+}
 napi_value ServiceAccountJwt(napi_env env, napi_callback_info info) {
   napi_value args[1]{};
   if (!ReadArgs(env, info, 1, args)) return nullptr;
@@ -393,6 +433,37 @@ napi_value VerifyMaterial(napi_env env, napi_callback_info info) {
   }
   napi_value promise = nullptr;
   if (!QueueWork(env, state, "yopuVerifyMaterial", &promise)) return nullptr;
+  return promise;
+}
+
+napi_value VerifyProfile(napi_env env, napi_callback_info info) {
+  napi_value args[3]{};
+  if (!ReadArgs(env, info, 3, args)) return nullptr;
+  auto* state = new HdcWork();
+  state->kind = TaskKind::VerifyProfile;
+  if (!ReadString(env, args[0], state->arg0) || !ReadString(env, args[1], state->arg1) ||
+      !ReadString(env, args[2], state->arg2)) {
+    delete state;
+    napi_throw_type_error(env, nullptr, "参数无效");
+    return nullptr;
+  }
+  napi_value promise = nullptr;
+  if (!QueueWork(env, state, "yopuVerifyProfile", &promise)) return nullptr;
+  return promise;
+}
+
+napi_value InstallRoute(napi_env env, napi_callback_info info) {
+  napi_value args[2]{};
+  if (!ReadArgs(env, info, 2, args)) return nullptr;
+  auto* state = new HdcWork();
+  state->kind = TaskKind::InstallRoute;
+  if (!ReadString(env, args[0], state->arg0) || !ReadString(env, args[1], state->arg1)) {
+    delete state;
+    napi_throw_type_error(env, nullptr, "参数无效");
+    return nullptr;
+  }
+  napi_value promise = nullptr;
+  if (!QueueWork(env, state, "yopuInstallRoute", &promise)) return nullptr;
   return promise;
 }
 
@@ -487,8 +558,11 @@ napi_value Init(napi_env env, napi_value exports) {
       {"hapBundleName", nullptr, HapBundleName, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"importP12", nullptr, ImportP12, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"profileExpiry", nullptr, ProfileExpiry, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"installRoute", nullptr, InstallRoute, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"verifyProfile", nullptr, VerifyProfile, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"verifyMaterial", nullptr, VerifyMaterial, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"verifyCandidate", nullptr, VerifyCandidate, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"ideStep", nullptr, IdeStep, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"serviceAccountJwt", nullptr, ServiceAccountJwt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthStart", nullptr, OAuthStart, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"oauthPoll", nullptr, OAuthPoll, nullptr, nullptr, nullptr, napi_default, nullptr},

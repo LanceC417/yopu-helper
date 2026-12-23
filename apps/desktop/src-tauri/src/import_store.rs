@@ -203,8 +203,9 @@ pub fn commit_imported_version(
     // 全部校验在切换前完成：口令/别名/私钥-证书公钥匹配/证书有效期/Profile。
     let check =
         crate::sign::verify_imported_keystore(&staged.keystore, alias, password, &staged.cert)?;
-    let profile_expires_at =
-        crate::sign::validate_profile_bytes(&std::fs::read(&staged.profile)?, now)?;
+    let profile = std::fs::read(&staged.profile)?;
+    let profile_expires_at = crate::sign::validate_profile_bytes(&profile, now)?;
+    yopu_hdc_bridge::signing::check_profile_identity(&profile, &check.leaf_der, None).map_err(AppError::Other)?;
     let seq = VERSION_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let version = format!("v{}-{}-{}", now, std::process::id(), seq);
     let dir = version_dir(signing_home, &version);
@@ -532,7 +533,10 @@ mod tests {
             .unwrap()
             .status
             .success());
-        let json = format!("{{\"validity\":{{\"not-after\":{profile_not_after}}}}}");
+        let json = serde_json::json!({
+            "type":"debug", "validity":{"not-before":1,"not-after":profile_not_after},
+            "bundle-info":{"development-certificate":std::fs::read_to_string(&cer).unwrap()}
+        }).to_string();
         std::fs::write(&p7b, crate::sign::cms_wrap(json.as_bytes())).unwrap();
         StagedSet {
             keystore: ks,

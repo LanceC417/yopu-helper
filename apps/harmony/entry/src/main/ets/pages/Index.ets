@@ -5,7 +5,7 @@ import { resourceManager } from '@kit.LocalizationKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { HapCopyStage, HapInfo, pickHap, assertHapSha256 } from '../hap/HapStore';
 import { HdcTransport, createHdcTransport } from '../hdc/HdcTransport';
-import { AUTH_MODE_SERVICE_ACCOUNT, AuthService, DEFAULT_REDIRECT_URI } from '../services/AuthService';
+import { AUTH_MODE_SERVICE_ACCOUNT, AuthService, DEFAULT_REDIRECT_URI, sha256Hex } from '../services/AuthService';
 import { cleanupStaleImports, PickedMaterial, pickMaterial, removeMaterial } from '../services/MaterialStore';
 import { EventLog, SignResult, SigningService } from '../services/SigningService';
 import {
@@ -61,6 +61,7 @@ interface RecentApp {
   expires: number;
   inputSha256?: string;
   sourceBinding?: string;
+  source?: string;
 }
 
 interface InfoRowParams {
@@ -101,7 +102,7 @@ struct Index {
   private installEpoch: number = 0;
   private loginEpoch: number = 0;
   private loginDeadline: number = 0;
-  @State advanced: boolean = false;
+  @State logsExpanded: boolean = false;
   @State recent: RecentApp[] = [];
   @State error: string = '';
   @State message: string = '';
@@ -119,6 +120,8 @@ struct Index {
   @State clientIdInput: string = '';
   @State redirectInput: string = DEFAULT_REDIRECT_URI;
   @State loggedIn: boolean = false;
+  @State confirmedIdentity: string = '';
+  private selectedForDevice: string = '';
   @State accountBusy: boolean = false;
   @State waitingLogin: boolean = false;
   @State loginMode: string = '';
@@ -182,6 +185,7 @@ struct Index {
   private settingsScroller: Scroller = new Scroller();
   @State toastMessage: string = '';
   @State showClearTarget: string = '';
+  @State usesIdeLogin: boolean = false;
   @State huaweiLoginAvailable: boolean = false;
 
   aboutToAppear(): void {
@@ -208,6 +212,23 @@ struct Index {
     this.transport = transport;
     this.auth = auth;
     await this.initAccount();
+    await this.reconnectKnownDevice();
+  }
+
+  private async reconnectKnownDevice(): Promise<void> {
+    const auth: AuthService | null = this.auth;
+    if (auth === null) { return; }
+    if (this.storageReady && this.loggedIn && this.address === '' && !this.busy) {
+      try {
+        const previous: string[] = JSON.parse(auth.getMeta('confirmed_target', '[]')) as string[];
+        if (previous.length === 2 && typeof previous[0] === 'string' && /^[a-f0-9]{64}$/.test(previous[1])) {
+          this.address = previous[0];
+          await this.connect(previous[1]);
+        }
+      } catch (err) {
+        // Remembering a device is optional. Manual connection is always available.
+      }
+    }
   }
 
   private storageBlockedMessage(fallback: string): string {
@@ -790,6 +811,8 @@ struct Index {
     }
     try {
       this.authMode = auth.getAuthMode();
+      this.loggedIn = auth.hasHuaweiSession();
+      this.usesIdeLogin = (auth.getClientId().trim() || this.bundledClientId()).startsWith('deveco.');
       this.huaweiLoginAvailable = auth.getClientId().trim() !== '' || this.bundledClientId() !== '';
       this.saKeyId = auth.getServiceAccountKeyId();
       this.saSubAccount = auth.getServiceAccountSubAccount();
@@ -811,7 +834,7 @@ struct Index {
 
   // 到期材料不可用于普通签装：导入材料引导重新导入，在线材料只保留明确的续签入口。
   private signingUsable(): boolean {
-    return this.storageReady && this.signingReady && (this.signingSource !== 'imported' || this.renewalStatus !== 'expired');
+    return this.loggedIn && this.storageReady && this.signingReady && (this.signingSource !== 'imported' || this.renewalStatus !== 'expired');
   }
 
   private expiryGuideText(): string {
@@ -821,24 +844,7 @@ struct Index {
   }
 
   private accountSignedIn(): boolean {
-    if (this.signingSource === 'imported') {
-      return this.importedReady;
-    }
-    if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
-      return this.saConfigured;
-    }
     return this.loggedIn;
-  }
-
-  private accountStatusText(): string {
-    const s: AppStrings = this.strings();
-    if (this.signingSource === 'imported') {
-      return s.signingReadyImported;
-    }
-    if (this.authMode === AUTH_MODE_SERVICE_ACCOUNT) {
-      return this.saConfigured ? s.saStatusConfigured : s.saStatusNotConfigured;
-    }
-    return this.loggedIn ? s.accountStatusLoggedIn : s.accountStatusLoggedOut;
   }
 
   private async initAccount(): Promise<void> {
@@ -904,8 +910,15 @@ struct Index {
       clearConflict();
       this.clientIdInput = auth.getClientId();
       this.redirectInput = auth.getRedirectUri();
-      this.loggedIn = auth.isLoggedIn();
       this.refreshSigningState();
+      if (this.loggedIn) {
+        try {
+          await auth.requireHuaweiSession();
+        } catch (err) {
+          this.loggedIn = false;
+          this.accountError = this.locale === 'en' ? 'Sign in again to continue.' : '请重新登录华为账号。';
+        }
+      }
     } catch (err) {
       this.markStorageUnavailable(err as Error);
       refreshConflict();
@@ -1179,7 +1192,11 @@ struct Index {
 
   private bundledClientId(): string {
     try {
-      return this.getUIContext().getHostContext()?.resourceManager.getStringSync($r('app.string.oauth_client_id').id).trim() ?? '';
+      const manager = this.getUIContext().getHostContext()?.resourceManager;
+      const ide: string = manager?.getStringSync($r('app.string.deveco_app_id').id).trim() ?? '';
+      const oauth: string = manager?.getStringSync($r('app.string.oauth_client_id').id).trim() ?? '';
+      if (oauth !== '') { return oauth; }
+      return /^[0-9]{1,64}$/.test(ide) ? 'deveco.' + ide : '';
     } catch (err) {
       return '';
     }
@@ -1187,7 +1204,7 @@ struct Index {
 
   private async startHuaweiLogin(): Promise<void> {
     const auth: AuthService | null = this.auth;
-    if (auth === null || this.accountBusy || this.busy) {
+    if (auth === null || this.accountBusy || this.busy || this.importBusy || this.waitingLogin || this.loggedIn) {
       return;
     }
     if (this.rejectIfStorageUnavailable(true)) {
@@ -1199,10 +1216,14 @@ struct Index {
     this.accountError = '';
     this.accountMessage = '';
     try {
+      if (auth.getAuthMode() === AUTH_MODE_SERVICE_ACCOUNT) {
+        await auth.setAuthMode('oauth');
+        this.refreshSigningState();
+      }
       if (auth.getClientId() === '') {
         const publicId: string = this.bundledClientId();
         if (publicId.trim() === '') {
-          this.accountError = this.locale === 'en' ? 'Huawei sign-in is unavailable in this build.' : '此版本尚未配置华为登录。可在高级设置中使用已有签名。';
+          this.accountError = this.locale === 'en' ? 'Huawei sign-in is unavailable in this build.' : '此版本暂未开通华为登录，暂时无法安装应用。';
           return;
         }
         await auth.saveConfig(publicId, '');
@@ -1225,9 +1246,25 @@ struct Index {
     } catch (err) {
       if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.waitingLogin = false;
+      this.loginMode = '';
       this.accountError = this.errorText(err as Error, s.configMissing);
     } finally {
       if (loginResultIsCurrent(epoch, this.loginEpoch)) { this.accountBusy = false; }
+    }
+  }
+
+  private finishLogin(): void {
+    this.waitingLogin = false;
+    this.loginMode = '';
+    this.manualCode = '';
+    this.accountError = '';
+    this.accountMessage = '';
+    this.refreshSigningState();
+    if (this.loggedIn) {
+      this.showToast(this.strings().loginDone);
+      this.reconnectKnownDevice();
+    } else {
+      this.accountError = this.strings().accountStatusLoggedOut;
     }
   }
 
@@ -1256,18 +1293,15 @@ struct Index {
         }
         this.waitingLogin = false;
         if (outcome.kind === 'success') {
-          this.loggedIn = true;
+          this.finishLogin();
+        } else {
           this.loginMode = '';
-          this.accountError = '';
-          this.accountMessage = s.loginDone;
-          this.refreshSigningState();
-        } else if (outcome.kind === 'error') {
           this.accountError = outcome.message !== '' ? outcome.message : s.signInstallFailed;
           this.accountMessage = '';
         }
       } catch (err) {
         if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
-        this.waitingLogin = false;
+        this.cancelHuaweiLogin();
         this.accountError = this.errorText(err as Error, s.signInstallFailed);
       }
     }
@@ -1303,17 +1337,25 @@ struct Index {
     try {
       await auth.submitCode(code);
       if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
-      this.loggedIn = true;
-      this.loginMode = '';
-      this.manualCode = '';
-      this.accountMessage = s.loginDone;
-      this.refreshSigningState();
+      this.finishLogin();
     } catch (err) {
       if (!loginResultIsCurrent(epoch, this.loginEpoch)) { return; }
       this.accountError = this.errorText(err as Error, s.signInstallFailed);
     } finally {
       if (loginResultIsCurrent(epoch, this.loginEpoch)) { this.accountBusy = false; }
     }
+  }
+
+  private confirmSignOut(): void {
+    this.getUIContext().showAlertDialog({
+      title: this.strings().signOut,
+      message: this.strings().signOutHint,
+      alignment: DialogAlignment.Center,
+      buttons: [
+        { value: this.strings().cancel, action: () => {} },
+        { value: this.strings().signOut, fontColor: this.palette().error, action: () => { this.logoutHuawei(); } }
+      ]
+    });
   }
 
   private async logoutHuawei(): Promise<void> {
@@ -1331,12 +1373,21 @@ struct Index {
     try {
       this.loginEpoch += 1;
       await auth.logout();
+      this.connectEpoch += 1;
+      this.connectedModel = '';
+      this.connectedEndpoint = '';
+      this.confirmedIdentity = '';
+      this.address = '';
+      this.targetStale = false;
+      this.resetSelection();
+      this.error = '';
       this.loggedIn = false;
       this.waitingLogin = false;
       this.loginMode = '';
       this.manualCode = '';
       this.profileExpiresAt = 0;
-      this.accountMessage = s.logoutDone;
+      this.accountMessage = '';
+      this.showToast(s.logoutDone);
       this.refreshSigningState();
     } catch (err) {
       this.accountError = this.errorText(err as Error, s.signInstallFailed);
@@ -1386,8 +1437,29 @@ struct Index {
     }
   }
 
+  private resetSelection(): void {
+    this.selectedForDevice = '';
+    this.hapName = '';
+    this.hapPath = '';
+    this.hapBundle = '';
+    this.hapDigest = '';
+    this.hapSize = 0;
+    this.installed = false;
+    this.message = '';
+    this.installStage = '';
+    this.installProgress = 0;
+  }
+
+  private deviceReady(): boolean {
+    return this.storageReady && this.loggedIn && this.transportAvailable() &&
+      !this.targetStale && this.connectedModel !== '' && this.confirmedIdentity !== '' &&
+      resolveInstallTarget(this.address, this.connectedEndpoint).ok;
+  }
+
   private async pickHapFile(): Promise<void> {
-    if (this.busy || this.ctx === null) {
+    const transport: HdcTransport | null = this.transport;
+    if (this.busy || this.accountBusy || this.ctx === null || transport === null ||
+      !this.deviceReady() || this.auth === null || !this.auth.hasHuaweiSession()) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -1397,11 +1469,27 @@ struct Index {
     this.error = '';
     this.message = '';
     try {
+      const identity: string = this.confirmedIdentity;
+      const target: string = this.connectedEndpoint;
+      try {
+        const id: string = (await transport.udid(target)).trim();
+        if (id === '' || sha256Hex(id) !== identity) {
+          throw new Error(s.targetStaleHint);
+        }
+      } catch (err) {
+        this.confirmedIdentity = '';
+        this.connectedModel = '';
+        this.connectedEndpoint = '';
+        this.error = s.targetStaleHint;
+        return;
+      }
+      if (!this.deviceReady() || this.confirmedIdentity !== identity) { return; }
       // 异步复制进度以日志呈现：大 HAP 复制期间 busy 保持，UI 不被同步阻塞。
       const info: HapInfo | null = await pickHap(this.ctx, (stage: HapCopyStage) => {
         this.log(stage === 'copying' ? this.strings().hapCopying : this.strings().hapVerifying);
       });
-      if (info !== null) {
+      if (info !== null && this.deviceReady() && this.confirmedIdentity === identity) {
+        this.selectedForDevice = identity;
         this.hapName = info.fileName;
         this.hapPath = info.path;
         this.hapSize = info.size;
@@ -1409,13 +1497,10 @@ struct Index {
         this.hapBundle = '';
         this.installed = false;
         this.log(formatString(s.logSelected, [info.fileName, this.formatSize(info.size)]));
-        const transport: HdcTransport | null = this.transport;
-        if (transport !== null) {
-          try {
-            this.hapBundle = await transport.hapBundleName(info.path);
-          } catch (err) {
-            this.hapBundle = '';
-          }
+        try {
+          this.hapBundle = await transport.hapBundleName(info.path);
+        } catch (err) {
+          this.hapBundle = '';
         }
       }
     } catch (err) {
@@ -1425,10 +1510,10 @@ struct Index {
     }
   }
 
-  private async connect(): Promise<void> {
+  private async connect(expected: string = ''): Promise<void> {
     const endpoint: string = this.address.trim();
     const transport: HdcTransport | null = this.transport;
-    if (this.busy || endpoint === '' || transport === null) {
+    if (this.busy || !this.storageReady || !this.loggedIn || endpoint === '' || transport === null) {
       return;
     }
     const s: AppStrings = this.strings();
@@ -1442,11 +1527,29 @@ struct Index {
     const token: number = this.connectEpoch;
     try {
       this.log(formatString(s.logConnecting, [endpoint]));
-      const model: string = await transport.connect(endpoint);
+      this.confirmedIdentity = '';
+      const model: string = (await transport.connect(endpoint)).trim() || endpoint;
+      const id: string = (await transport.udid(endpoint)).trim();
+      const identity: string = sha256Hex(id);
+      if (id === '' || (expected !== '' && identity !== expected)) {
+        throw new Error(this.locale === 'en' ? 'Device changed. Confirm the new connection.' : '设备已变化，请核对后重新连接。');
+      }
       const applied = applyConnectResult(token, this.connectEpoch, true, endpoint, model);
       if (applied === null) {
         return;
       }
+      if (this.selectedForDevice !== '' && this.selectedForDevice !== identity) {
+        this.resetSelection();
+      }
+      this.confirmedIdentity = identity;
+      if (this.auth !== null) {
+        try {
+          await this.auth.setMeta('confirmed_target', JSON.stringify([endpoint, identity]));
+        } catch (err) {
+          this.log(this.locale === 'en' ? 'Could not remember the device.' : '未能记住设备。');
+        }
+      }
+      if (token !== this.connectEpoch) { return; }
       this.connectedModel = applied.model;
       this.connectedEndpoint = applied.endpoint;
       this.installed = applied.installed;
@@ -1465,63 +1568,6 @@ struct Index {
       this.targetStale = false;
       this.message = '';
       this.error = this.errorText(err as Error, s.connectFailed);
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async directInstall(): Promise<void> {
-    const transport: HdcTransport | null = this.transport;
-    if (this.busy || this.hapPath === '' || transport === null) {
-      return;
-    }
-    // 调用前复核目标：偏离或未连接直接返回，对旧目标调用数为 0。
-    const check = resolveInstallTarget(this.address, this.connectedEndpoint);
-    if (!check.ok) {
-      this.installed = false;
-      this.message = '';
-      this.error = check.stale ? this.strings().targetStaleHint : this.strings().installHintConnect;
-      return;
-    }
-    const target: string = check.target;
-    const s: AppStrings = this.strings();
-    const path: string = this.hapPath;
-    const digest: string = this.hapDigest;
-    this.installCancelRequested = false;
-    this.installStage = this.locale === 'en' ? 'Verifying connected device…' : '正在核对连接设备…';
-    this.installProgress = 10;
-    this.installed = false;
-    this.busy = true;
-    this.error = '';
-    this.message = '';
-    try {
-      await assertHapSha256(path, digest);
-      const linkedDevice: string = (await transport.udid(target)).trim();
-      if (linkedDevice === '' || linkedDevice !== (await transport.udid(target)).trim()) {
-        throw new Error(this.locale === 'en' ? 'Connected device changed. Reconnect first.' : '连接设备已变化，请重新连接。');
-      }
-      if (this.installCancelRequested) {
-        this.installStage = this.locale === 'en' ? 'Stopped before installation' : '已在安装前停止';
-        return;
-      }
-      this.installProgress = 85;
-      this.installStage = this.locale === 'en' ? 'Transferring and installing…' : '正在传输并安装到设备…';
-      this.log(formatString(s.logInstalling, [this.hapName]));
-      await assertHapSha256(path, digest);
-      if ((await transport.udid(target)).trim() !== linkedDevice || this.installCancelRequested) {
-        throw new Error(this.locale === 'en' ? 'Input or device changed; installation stopped.' : '原包或设备已变化，已停止安装。');
-      }
-      const output: string = await transport.install(target, path);
-      if (output !== '') {
-        this.log(output.trim());
-      }
-      this.installed = true;
-      this.installProgress = 100;
-      this.installStage = this.locale === 'en' ? 'Installation confirmed' : '已确认安装成功';
-      this.message = s.installDone;
-      this.log(s.logInstallDone);
-    } catch (err) {
-      this.error = this.errorText(err as Error, s.installFailed);
     } finally {
       this.busy = false;
     }
@@ -1557,7 +1603,7 @@ struct Index {
       return;
     }
     // Legacy entries stay visible, but must never silently renew a replacement package/account.
-    if (previous !== undefined && (!/^[a-f0-9]{64}$/.test(previous.inputSha256 || '') ||
+    if (previous !== undefined && (previous.source !== 'online' || !/^[a-f0-9]{64}$/.test(previous.inputSha256 || '') ||
       !/^[a-f0-9]{64}$/.test(previous.sourceBinding || ''))) {
       this.error = this.locale === 'en' ? 'Select the original HAP again. This older record has no input/account binding.' :
         '此旧记录缺少原包或账号绑定，请重新选择原 HAP 后安装。';
@@ -1586,16 +1632,8 @@ struct Index {
         '签名材料来源已变更，请确认更新后的来源，再次点击签装以继续。';
       return;
     }
-    if (!signing.hasCredentials()) {
+    if (!this.loggedIn || this.auth === null || !this.auth.hasHuaweiSession()) {
       this.error = s.signingNeedLogin;
-      this.goSettings();
-      return;
-    }
-    if (!forceRenew && this.renewalStatus === 'expired' && this.signingSource === 'imported') {
-      this.error = this.expiryGuideText();
-      if (this.signingSource === 'imported') {
-        this.goSettings();
-      }
       return;
     }
     const epoch: number = (Number.isSafeInteger(this.installEpoch) ? this.installEpoch : 0) + 1;
@@ -1608,6 +1646,11 @@ struct Index {
     this.error = '';
     this.message = '';
     try {
+      if (this.confirmedIdentity === '' || sha256Hex((await transport.udid(target)).trim()) !== this.confirmedIdentity) {
+        this.targetStale = true;
+        this.confirmedIdentity = '';
+        throw new Error(s.targetStaleHint);
+      }
       if (forceRenew) {
         signing.invalidateProfile();
       }
@@ -1621,14 +1664,18 @@ struct Index {
         previous ? (previous.inputSha256 || '') : this.hapDigest, previous ? (previous.sourceBinding || '') : '');
       if (epoch !== this.installEpoch) { return; }
       this.installed = previous === undefined;
+      if (result.deviceId === '') {
+        this.message = this.locale === 'en' ? 'Installed with the original signature.' : '已保留原签名安装。';
+        return;
+      }
       this.profileExpiresAt = result.expiresAt;
       const file: string = path.substring(path.lastIndexOf('/') + 1);
       if (result.deviceId && /^hap-[0-9]+-[0-9]+[.]hap$/.test(file)) {
         const row: RecentApp = { file: file, bundle: result.bundleName, model: this.connectedModel,
           device: result.deviceId, expires: result.expiresAt,
-          inputSha256: result.inputSha256, sourceBinding: result.sourceBinding };
+          inputSha256: result.inputSha256, sourceBinding: result.sourceBinding, source: confirmedSource };
         const items: RecentApp[] = this.recent.filter((item: RecentApp) =>
-          item.device !== row.device || item.bundle !== row.bundle);
+          item.device !== row.device || item.bundle !== row.bundle || item.source !== row.source);
         items.unshift(row);
         await this.saveRecent(items);
       }
@@ -1796,8 +1843,7 @@ struct Index {
   }
 
   // 路由表 Builder：settings 与 main 各包一层 NavDestination。
-  // 系统返回/手势 pop 时 settings 经 onHidden/onBackPressed 把 activeTab 同步回首页，
-  // 不再出现“栈已空、页面仍停留在设置”的双状态漂移。main 分支不挂同步，避免压栈时被误触发。
+  // 设置被子页覆盖时保留父页状态，离开开发者选项时释放未导入的文件。
   @Builder
   PageMap(name: string, param: Object) {
     if (name === 'settings') {
@@ -1807,15 +1853,20 @@ struct Index {
       .title({ builder: this.SettingsHeader, height: this.headerHeight() }, this.titleOptions())
       .hideBackButton(true)
       .backgroundColor(this.palette().bg)
-      .onHidden(() => {
-        this.activeTab = 0;
-        // 离开设置时释放尚未导入的选材副本；正在导入的会话由导入完成/失败路径释放。
-        this.releasePendingSessions();
-      })
+      .onShown(() => { this.activeTab = 1; })
+      .onDisAppear(() => { this.activeTab = 0; })
       .onBackPressed((): boolean => {
         this.activeTab = 0;
         return false;
       })
+    } else if (name === 'developer') {
+      NavDestination() {
+        this.DeveloperPage()
+      }
+      .title({ builder: this.DeveloperHeader, height: this.headerHeight() }, this.titleOptions())
+      .hideBackButton(true)
+      .backgroundColor(this.palette().bg)
+      .onDisAppear(() => { this.releasePendingSessions(); })
     } else {
       NavDestination() {
         this.MainPage()
@@ -1858,12 +1909,20 @@ struct Index {
   // 设置标题固定绑定目标栈，不再切换根 Navigation 的标题；
   // 目标页转场时始终有自己的原生返回触点和滚动渐进模糊。
   @LocalBuilder
+  DeveloperHeader() {
+    this.SubpageHeader(this.strings().developerOptions, () => { this.navPathStack.pop(); })
+  }
+
+  @LocalBuilder
   SettingsHeader() {
+    this.SubpageHeader(this.strings().settingsTitle, () => { this.goMain(); })
+  }
+
+  @Builder
+  SubpageHeader(title: string, back: () => void) {
     Row({ space: 12 }) {
-      this.IconAction($r('sys.symbol.chevron_left'), this.strings().back, () => {
-        this.goMain();
-      })
-      Text(this.strings().settingsTitle)
+      this.IconAction($r('sys.symbol.chevron_left'), this.strings().back, back)
+      Text(title)
         .fontSize(24)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette().fg)
@@ -1944,7 +2003,7 @@ struct Index {
         SymbolGlyph(this.loggedIn ? $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
           .fontSize(18)
           .fontColor([this.palette().primary])
-        Text(this.strings().homeHuaweiId)
+        Text(this.loggedIn ? this.strings().accountStatusLoggedIn : this.strings().homeHuaweiId)
           .fontSize(17)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette().fg)
@@ -1953,50 +2012,13 @@ struct Index {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      if (this.loggedIn) {
-        Text(this.strings().accountStatusLoggedIn)
-          .fontSize(13)
-          .fontColor(this.palette().primary)
-          .width('100%')
-      } else if (this.waitingLogin) {
-        Text(this.strings().signingInWaiting).fontSize(13).fontColor(this.palette().muted).width('100%')
-        Button(this.strings().cancel)
-          .width('100%')
-          .height(44)
-          .backgroundColor(this.palette().surface2)
-          .fontColor(this.palette().fg)
-          .borderRadius(14)
-          .onClick(() => { this.cancelHuaweiLogin(); })
-      } else if (this.loginMode === 'manual') {
-        Text(this.strings().manualCodeHint).fontSize(13).fontColor(this.palette().muted).width('100%')
-        TextInput({ placeholder: this.strings().manualCodePlaceholder, text: this.manualCode })
-          .width('100%')
-          .height(44)
-          .backgroundColor(this.palette().surface2)
-          .fontColor(this.palette().fg)
-          .onChange((value: string) => { this.manualCode = value; })
-        Button(this.strings().confirmLogin)
-          .enabled(!this.busy && !this.accountBusy && this.manualCode.trim() !== '')
-          .width('100%')
-          .height(46)
-          .backgroundColor(this.palette().primary)
-          .fontColor(this.palette().onPrimary)
-          .borderRadius(14)
-          .onClick(() => { this.submitManualCode(); })
-        Button(this.strings().cancel)
-          .enabled(!this.busy && !this.accountBusy)
-          .width('100%')
-          .height(44)
-          .backgroundColor(this.palette().surface2)
-          .fontColor(this.palette().fg)
-          .borderRadius(14)
-          .onClick(() => { this.cancelHuaweiLogin(); })
-      } else {
-        Text(this.strings().accountStatusLoggedOut)
-          .fontSize(13)
-          .fontColor(this.palette().muted)
-          .width('100%')
-        if (this.authMode !== AUTH_MODE_SERVICE_ACCOUNT && this.huaweiLoginAvailable) {
+      if (this.waitingLogin || this.loginMode === 'manual') {
+        this.LoginProgress()
+      } else if (!this.loggedIn) {
+        if (this.huaweiLoginAvailable) {
+          if (this.usesIdeLogin) {
+            Text(this.strings().ideLoginNotice).fontSize(13).fontColor(this.palette().muted).width('100%')
+          }
           Button(this.strings().signInHuawei)
             .enabled(!this.busy && !this.accountBusy)
             .width('100%')
@@ -2008,23 +2030,10 @@ struct Index {
             .borderRadius(14)
             .onClick(() => { this.startHuaweiLogin(); })
         } else {
-          Text(this.authMode === AUTH_MODE_SERVICE_ACCOUNT ?
-            (this.saConfigured ? this.strings().saStatusConfigured : this.strings().saStatusNotConfigured) :
-            this.strings().homeHuaweiSetupHint)
-            .fontSize(12.5)
+          Text(this.strings().homeHuaweiSetupHint)
+            .fontSize(13)
             .fontColor(this.palette().muted)
-            .lineHeight(18)
             .width('100%')
-          Button(this.strings().homeHuaweiGoSetup)
-            .enabled(!this.busy && !this.accountBusy)
-            .width('100%')
-            .height(46)
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette().onPrimary)
-            .backgroundColor(this.palette().primary)
-            .borderRadius(14)
-            .onClick(() => { this.goSettings(); })
         }
       }
 
@@ -2130,282 +2139,17 @@ struct Index {
             .width('100%')
             .alignItems(HorizontalAlign.Start)
           }
-          Column() {
-            Column({ space: 12 }) {
-              Row({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.doc_text_fill'))
-                  .fontSize(18)
-                  .fontColor([this.palette().primary])
-                Text(this.strings().pickTitle)
-                  .fontSize(17)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().fg)
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-              Button(this.strings().pickButton)
-                .enabled(!this.busy)
-                .width('100%')
-                .height(46)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette().primary)
-                .backgroundColor(this.palette().primaryContainer)
-                .borderRadius(14)
-                .onClick(() => {
-                  this.pickHapFile();
-                })
-              if (this.hapName !== '') {
-                Row({ space: 10 }) {
-                  SymbolGlyph($r('sys.symbol.doc_text'))
-                    .fontSize(20)
-                    .fontColor([this.palette().muted])
-                  Column({ space: 3 }) {
-                    Text(this.hapName)
-                      .fontSize(14)
-                      .fontColor(this.palette().fg)
-                      .width('100%')
-                      .maxLines(2)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    if (this.hapBundle !== '') {
-                      Text(formatString(this.strings().logBundle, [this.hapBundle]))
-                        .fontSize(12)
-                        .fontColor(this.palette().muted)
-                        .width('100%')
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    }
-                    Text(this.formatSize(this.hapSize))
-                      .fontSize(12)
-                      .fontColor(this.palette().muted)
-                      .width('100%')
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-                }
-                .width('100%')
-                .padding(12)
-                .backgroundColor(this.palette().surface2)
-                .borderRadius(14)
-                .alignItems(VerticalAlign.Center)
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding(16)
-            .backgroundColor(this.palette().surface)
-            .borderRadius(20)
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
-
           if (this.storageReady) {
             this.HomeAccountCard()
           }
-
-          Column() {
-            Column({ space: 12 }) {
-              Row({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.link'))
-                  .fontSize(18)
-                  .fontColor([this.palette().primary])
-                Text(this.strings().connectTitle)
-                  .fontSize(17)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().fg)
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-              Text(this.strings().connectDesc)
-                .fontSize(12.5)
-                .fontColor(this.palette().muted)
-                .lineHeight(19)
-                .width('100%')
-              TextInput({ placeholder: this.strings().addressPlaceholder, text: this.address })
-                .onChange((value: string) => {
-                  this.address = value;
-                  // 地址偏离已确认目标即禁用安装类操作并清完成标志。
-                  const edit = onAddressEdited(value, this.connectedEndpoint, this.installed, this.message);
-                  this.targetStale = edit.stale;
-                  this.installed = edit.installed;
-                  this.message = edit.message;
-                })
-                .enabled(!this.busy && this.transportAvailable())
-                .width('100%')
-                .height(46)
-                .fontSize(14)
-                .fontColor(this.palette().fg)
-                .placeholderColor(this.palette().placeholder)
-                .backgroundColor(this.palette().surface2)
-                .borderRadius(14)
-                .padding({ left: 14, right: 14 })
-              Button(this.connectedModel === '' ? this.strings().connect : this.strings().reconnect)
-                .enabled(!this.busy && this.transportAvailable() && this.address.trim() !== '')
-                .width('100%')
-                .height(46)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette().onPrimary)
-                .backgroundColor(this.palette().primary)
-                .borderRadius(14)
-                .onClick(() => {
-                  this.connect();
-                })
-              if (this.connectedModel !== '') {
-                Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                    .fontSize(16)
-                    .fontColor([this.palette().primary])
-                  Text(formatString(this.strings().connected, [this.connectedModel]))
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().primary)
-                    .layoutWeight(1)
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding(16)
-            .backgroundColor(this.palette().surface)
-            .borderRadius(20)
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
-          Column() {
-            Column({ space: 12 }) {
-              Row({ space: 10 }) {
-                SymbolGlyph($r('sys.symbol.download_fill'))
-                  .fontSize(18)
-                  .fontColor([this.palette().primary])
-                Text(this.strings().installTitle)
-                  .fontSize(17)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().fg)
-                  .layoutWeight(1)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Center)
-              Text(this.installHint())
-                .fontSize(12.5)
-                .fontColor(this.palette().muted)
-                .lineHeight(19)
-                .width('100%')
-              Button(this.strings().signAndInstall)
-                .enabled(!this.busy && this.storageReady && this.transportAvailable() && this.signingUsable() && !this.targetStale &&
-                  this.connectedModel !== '' && this.hapPath !== '')
-                .width('100%')
-                .height(46)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette().onPrimary)
-                .backgroundColor(this.palette().primary)
-                .borderRadius(14)
-                .onClick(() => {
-                  this.signAndInstall();
-                })
-              Button(this.advanced ? (this.locale === 'en' ? 'Hide advanced options' : '收起高级选项') :
-                (this.locale === 'en' ? 'Advanced options' : '高级选项'))
-                .backgroundColor(Color.Transparent).fontColor(this.palette().primary)
-                .onClick(() => { this.advanced = !this.advanced; })
-              Column({ space: 6 }) {
-                Text(this.locale === 'en' ? 'Already signed? Install without changing its signature.' : '已有签名的安装包？可保留原签名直接安装。')
-                  .fontSize(12).fontColor(this.palette().muted).width('100%')
-                Button(this.strings().directInstall)
-                  .enabled(!this.busy && this.transportAvailable() && !this.targetStale &&
-                    this.connectedModel !== '' && this.hapPath !== '')
-                  .width('100%')
-                  .height(42)
-                  .fontSize(13.5)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette().primary)
-                  .backgroundColor(this.palette().primaryContainer)
-                  .borderRadius(14)
-                  .onClick(() => {
-                    this.directInstall();
-                  })
-              }.width('100%')
-              if (this.busy) {
-                Column({ space: 10 }) {
-                  LoadingProgress().width(26).height(26).color(this.palette().primary)
-                  if (this.installStage !== '') {
-                    Text(this.installStage).fontSize(13).fontColor(this.palette().muted).textAlign(TextAlign.Center)
-                    Progress({ value: this.installProgress, total: 100, type: ProgressType.Linear })
-                      .width('90%').color(this.palette().primary)
-                    if (this.installProgress < 85) {
-                      Text(this.locale === 'en' ? 'Cancellation waits for the current materials transaction; no later signing or installation starts.' : '取消会等待当前材料事务安全收尾，不再开始后续签名或安装。')
-                        .fontSize(11).fontColor(this.palette().muted).textAlign(TextAlign.Center)
-                      Button(this.locale === 'en' ? 'Stop further installation' : '停止后续安装')
-                        .enabled(!this.installCancelRequested).height(36).fontSize(12)
-                        .fontColor(this.palette().primary).backgroundColor(this.pillFallback())
-                        .systemMaterial(controlMaterial()).onClick(() => { this.cancelInstall(); })
-                    }
-                  }
-                }
-                .width('100%').alignItems(HorizontalAlign.Center)
-              }
-              if (this.message !== '') {
-                Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
-                    .fontSize(16)
-                    .fontColor([this.palette().primary])
-                  Text(this.message)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().primary)
-                }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-              }
-            }
-            .alignItems(HorizontalAlign.Start)
-            .width('100%')
-            .padding(16)
-            .backgroundColor(this.palette().surface)
-            .borderRadius(20)
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
-          if (this.recent.length > 0 && this.storageReady) {
-            Column({ space: 12 }) {
-              this.SectionTitle({ title: this.locale === 'en' ? 'My apps' : '我的应用' })
-              ForEach(this.recent, (item: RecentApp) => {
-                Column({ space: 8 }) {
-                  Text(item.bundle).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette().fg)
-                  Text(item.model + (this.locale === 'en' ? ' · Valid until ' : ' · 有效至 ') +
-                    new Date(item.expires * 1000).toLocaleDateString()).fontSize(13).fontColor(this.palette().muted)
-                  Row({ space: 8 }) {
-                    Button(this.locale === 'en' ? 'Renew' : '一键续签')
-                      .backgroundColor(this.palette().primary).fontColor(this.palette().onPrimary)
-                      .enabled(!this.busy && this.signingUsable() && this.signingSource !== 'imported' &&
-                        this.connectedModel !== '' && !this.targetStale && this.transportAvailable())
-                      .onClick(() => { this.signAndInstall(true, item); })
-                    Button(this.locale === 'en' ? 'Forget' : '移除记录')
-                      .backgroundColor(Color.Transparent).fontColor(this.palette().muted).enabled(!this.busy)
-                      .onClick(() => {
-                        this.saveRecent(this.recent.filter((row: RecentApp) => row.file !== item.file || row.device !== item.device));
-                      })
-                  }
-                }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
-                .backgroundColor(this.palette().surface).borderRadius(20)
-              }, (item: RecentApp) => item.device + item.file + item.expires.toString())
-            }.width('100%').alignItems(HorizontalAlign.Start)
-          }
-          if (this.advanced) {
+          if (this.loggedIn) {
             Column() {
-              Column({ space: 6 }) {
+              Column({ space: 12 }) {
                 Row({ space: 10 }) {
-                  SymbolGlyph($r('sys.symbol.doc_text'))
+                  SymbolGlyph($r('sys.symbol.link'))
                     .fontSize(18)
-                    .fontColor([this.palette().muted])
-                  Text(this.strings().logsTitle)
+                    .fontColor([this.palette().primary])
+                  Text(this.strings().connectTitle)
                     .fontSize(17)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette().fg)
@@ -2413,19 +2157,54 @@ struct Index {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
-                if (this.logs.length === 0) {
-                  Text(this.strings().noLogs)
-                    .fontSize(12.5)
-                    .fontColor(this.palette().muted)
-                    .width('100%')
-                } else {
-                  ForEach(this.visibleLogs(), (line: string, index: number) => {
-                    Text(line)
-                      .fontSize(11.5)
-                      .fontColor(this.palette().logText)
-                      .lineHeight(17)
-                      .width('100%')
-                  }, (line: string, index: number) => `${index}-${line}`)
+                Text(this.strings().connectDesc)
+                  .fontSize(12.5)
+                  .fontColor(this.palette().muted)
+                  .lineHeight(19)
+                  .width('100%')
+                TextInput({ placeholder: this.strings().addressPlaceholder, text: this.address })
+                  .onChange((value: string) => {
+                    this.address = value;
+                    // 地址偏离已确认目标即禁用安装类操作并清完成标志。
+                    const edit = onAddressEdited(value, this.connectedEndpoint, this.installed, this.message);
+                    this.targetStale = edit.stale || (this.connectedEndpoint !== '' && this.confirmedIdentity === '');
+                    this.installed = edit.installed;
+                    this.message = edit.message;
+                  })
+                  .enabled(!this.busy && this.transportAvailable())
+                  .width('100%')
+                  .height(46)
+                  .fontSize(14)
+                  .fontColor(this.palette().fg)
+                  .placeholderColor(this.palette().placeholder)
+                  .backgroundColor(this.palette().surface2)
+                  .borderRadius(14)
+                  .padding({ left: 14, right: 14 })
+                Button(this.connectedModel === '' ? this.strings().connect : this.strings().reconnect)
+                  .enabled(!this.busy && this.transportAvailable() && this.address.trim() !== '')
+                  .width('100%')
+                  .height(46)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.palette().onPrimary)
+                  .backgroundColor(this.palette().primary)
+                  .borderRadius(14)
+                  .onClick(() => {
+                    this.connect();
+                  })
+                if (this.deviceReady()) {
+                  Row({ space: 6 }) {
+                    SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                      .fontSize(16)
+                      .fontColor([this.palette().primary])
+                    Text(formatString(this.strings().connected, [this.connectedModel]))
+                      .fontSize(13)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().primary)
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -2436,6 +2215,225 @@ struct Index {
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
+
+            if (this.deviceReady()) {
+              Column() {
+                Column({ space: 12 }) {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.doc_text_fill'))
+                      .fontSize(18)
+                      .fontColor([this.palette().primary])
+                    Text(this.strings().pickTitle)
+                      .fontSize(17)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().fg)
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  Button(this.strings().pickButton)
+                    .enabled(!this.busy && !this.accountBusy && this.deviceReady())
+                    .width('100%')
+                    .height(46)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().primary)
+                    .backgroundColor(this.palette().primaryContainer)
+                    .borderRadius(14)
+                    .onClick(() => {
+                      this.pickHapFile();
+                    })
+                  if (this.hapName !== '') {
+                    Row({ space: 10 }) {
+                      SymbolGlyph($r('sys.symbol.doc_text'))
+                        .fontSize(20)
+                        .fontColor([this.palette().muted])
+                      Column({ space: 3 }) {
+                        Text(this.hapName)
+                          .fontSize(14)
+                          .fontColor(this.palette().fg)
+                          .width('100%')
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (this.hapBundle !== '') {
+                          Text(formatString(this.strings().logBundle, [this.hapBundle]))
+                            .fontSize(12)
+                            .fontColor(this.palette().muted)
+                            .width('100%')
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                        Text(this.formatSize(this.hapSize))
+                          .fontSize(12)
+                          .fontColor(this.palette().muted)
+                          .width('100%')
+                      }
+                      .layoutWeight(1)
+                      .alignItems(HorizontalAlign.Start)
+                    }
+                    .width('100%')
+                    .padding(12)
+                    .backgroundColor(this.palette().surface2)
+                    .borderRadius(14)
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .padding(16)
+                .backgroundColor(this.palette().surface)
+                .borderRadius(20)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
+
+            if (this.deviceReady() && (this.hapPath !== '' || (this.busy && this.installStage !== ''))) {
+              Column() {
+                Column({ space: 12 }) {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.download_fill'))
+                      .fontSize(18)
+                      .fontColor([this.palette().primary])
+                    Text(this.strings().installTitle)
+                      .fontSize(17)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().fg)
+                      .layoutWeight(1)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  Text(this.installHint())
+                    .fontSize(12.5)
+                    .fontColor(this.palette().muted)
+                    .lineHeight(19)
+                    .width('100%')
+                  Button((this.locale === 'en' ? 'Install on ' : '安装到 ') + (this.connectedModel || (this.locale === 'en' ? 'device' : '设备')))
+                    .enabled(!this.busy && this.storageReady && this.transportAvailable() && this.loggedIn && !this.targetStale &&
+                      this.connectedModel !== '' && this.hapPath !== '')
+                    .width('100%')
+                    .height(46)
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().onPrimary)
+                    .backgroundColor(this.palette().primary)
+                    .borderRadius(14)
+                    .onClick(() => {
+                      this.signAndInstall();
+                    })
+                  if (this.busy) {
+                    Column({ space: 10 }) {
+                      LoadingProgress().width(26).height(26).color(this.palette().primary)
+                      if (this.installStage !== '') {
+                        Text(this.installStage).fontSize(13).fontColor(this.palette().muted).textAlign(TextAlign.Center)
+                        Progress({ value: this.installProgress, total: 100, type: ProgressType.Linear })
+                          .width('90%').color(this.palette().primary)
+                        if (this.installProgress < 85) {
+                          Text(this.locale === 'en' ? 'Cancellation waits for the current materials transaction; no later signing or installation starts.' : '取消会等待当前材料事务安全收尾，不再开始后续签名或安装。')
+                            .fontSize(11).fontColor(this.palette().muted).textAlign(TextAlign.Center)
+                          Button(this.locale === 'en' ? 'Stop further installation' : '停止后续安装')
+                            .enabled(!this.installCancelRequested).height(36).fontSize(12)
+                            .fontColor(this.palette().primary).backgroundColor(this.pillFallback())
+                            .systemMaterial(controlMaterial()).onClick(() => { this.cancelInstall(); })
+                        }
+                      }
+                    }
+                    .width('100%').alignItems(HorizontalAlign.Center)
+                  }
+                  if (this.message !== '') {
+                    Row({ space: 6 }) {
+                      SymbolGlyph($r('sys.symbol.checkmark_circle_fill'))
+                        .fontSize(16)
+                        .fontColor([this.palette().primary])
+                      Text(this.message)
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.palette().primary)
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .padding(16)
+                .backgroundColor(this.palette().surface)
+                .borderRadius(20)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
+
+            if (this.recent.length > 0 && this.storageReady) {
+              Column({ space: 12 }) {
+                this.SectionTitle({ title: this.locale === 'en' ? 'My apps' : '我的应用' })
+                ForEach(this.recent, (item: RecentApp) => {
+                  Column({ space: 8 }) {
+                    Text(item.bundle).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette().fg)
+                    Text(item.model + (this.locale === 'en' ? ' · Valid until ' : ' · 有效至 ') +
+                      new Date(item.expires * 1000).toLocaleDateString()).fontSize(13).fontColor(this.palette().muted)
+                    Row({ space: 8 }) {
+                      if (item.source === 'online' && item.sourceBinding && item.inputSha256) {
+                        Button(this.locale === 'en' ? 'Renew' : '一键续签')
+                        .backgroundColor(this.palette().primary).fontColor(this.palette().onPrimary)
+                        .enabled(!this.busy && this.signingUsable() && this.signingSource !== 'imported' &&
+                          this.deviceReady())
+                        .onClick(() => { this.signAndInstall(true, item); })
+                      } else {
+                        Text(this.locale === 'en' ? 'Select the package again to update.' : '更新时请重新选择安装包。')
+                          .fontSize(12).fontColor(this.palette().muted)
+                      }
+                      Button(this.locale === 'en' ? 'Forget' : '移除记录')
+                        .backgroundColor(Color.Transparent).fontColor(this.palette().muted).enabled(!this.busy)
+                        .onClick(() => {
+                          this.saveRecent(this.recent.filter((row: RecentApp) => row.file !== item.file || row.device !== item.device));
+                        })
+                    }
+                  }.alignItems(HorizontalAlign.Start).width('100%').padding(16)
+                  .backgroundColor(this.palette().surface).borderRadius(20)
+                }, (item: RecentApp) => item.device + item.file + item.expires.toString())
+              }.width('100%').alignItems(HorizontalAlign.Start)
+            }
+            if (this.logs.length > 0) {
+              Column() {
+                Column({ space: 6 }) {
+                  Row({ space: 10 }) {
+                    SymbolGlyph($r('sys.symbol.doc_text'))
+                      .fontSize(18)
+                      .fontColor([this.palette().muted])
+                    Text(this.strings().logsTitle)
+                      .fontSize(17)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette().fg)
+                      .layoutWeight(1)
+                    SymbolGlyph($r('sys.symbol.chevron_right'))
+                      .fontSize(16).fontColor([this.palette().muted])
+                      .rotate({ angle: this.logsExpanded ? 90 : 0 })
+                  }
+                  .width('100%').constraintSize({ minHeight: 44 })
+                  .alignItems(VerticalAlign.Center)
+                  .focusable(true)
+                  .accessibilityText(this.strings().logsTitle)
+                  .onClick(() => { this.logsExpanded = !this.logsExpanded; })
+                  if (this.logsExpanded) {
+                    ForEach(this.visibleLogs(), (line: string, index: number) => {
+                      Text(line)
+                        .fontSize(11.5)
+                        .fontColor(this.palette().logText)
+                        .lineHeight(17)
+                        .width('100%')
+                    }, (line: string, index: number) => `${index}-${line}`)
+                  }
+                }
+                .alignItems(HorizontalAlign.Start)
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 6, bottom: this.logsExpanded ? 16 : 6 })
+                .backgroundColor(this.palette().surface)
+                .borderRadius(20)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+            }
           }
           Text(this.strings().footer)
             .fontSize(11.5)
@@ -2518,72 +2516,110 @@ struct Index {
   }
 
   @Builder
-  SettingsPage() {
-    // 同上：设置页无远端刷新语义，移除 Refresh；滚动位置由 settingsScroller 保持。
-    Scroll(this.settingsScroller) {
-        Column({ space: 24 }) {
-          if (!this.storageReady) {
-            if (this.legacyConflictPending) {
-              this.LegacyRebindGate()
-            } else {
-              this.StorageGateBanner()
-            }
-          }
-          if (this.legacyConflictMessage !== '') {
-            Text(this.legacyConflictMessage)
-              .fontSize(12.5)
-              .fontColor(this.palette().primary)
-              .lineHeight(18)
-              .width('100%')
-              .padding(14)
-              .backgroundColor(this.palette().primaryContainer)
-              .borderRadius(14)
-          }
+  LoginProgress() {
+    Column({ space: 12 }) {
+      if (this.waitingLogin) {
+        Text(this.strings().signingInWaiting).fontSize(13).fontColor(this.palette().muted).width('100%')
+        Button(this.strings().cancel)
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .borderRadius(14)
+          .onClick(() => { this.cancelHuaweiLogin(); })
+      } else if (this.loginMode === 'manual') {
+        Text(this.strings().manualCodeHint).fontSize(13).fontColor(this.palette().muted).width('100%')
+        TextInput({ placeholder: this.strings().manualCodePlaceholder, text: this.manualCode })
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .onChange((value: string) => { this.manualCode = value; })
+        Button(this.strings().confirmLogin)
+          .enabled(!this.busy && !this.accountBusy && this.manualCode.trim() !== '')
+          .width('100%')
+          .height(46)
+          .backgroundColor(this.palette().primary)
+          .fontColor(this.palette().onPrimary)
+          .borderRadius(14)
+          .onClick(() => { this.submitManualCode(); })
+        Button(this.strings().cancel)
+          .enabled(!this.busy && !this.accountBusy)
+          .width('100%')
+          .height(44)
+          .backgroundColor(this.palette().surface2)
+          .fontColor(this.palette().fg)
+          .borderRadius(14)
+          .onClick(() => { this.cancelHuaweiLogin(); })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  SettingsAccountRow() {
+    Row({ space: 12 }) {
+      Stack() {
+        SymbolGlyph($r('sys.symbol.person_fill')).fontSize(21).fontColor([this.palette().primary])
+      }
+      .width(42).height(42).backgroundColor(this.palette().primaryContainer).borderRadius(21)
+      Column({ space: 3 }) {
+        Text(this.accountSignedIn() ? this.strings().homeHuaweiId : this.strings().signInHuawei)
+          .fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette().fg)
+        if (this.loggedIn) {
+          Text(this.strings().accountStatusValue)
+            .fontSize(13).fontColor(this.palette().primary)
+        }
+      }
+      .layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (this.accountBusy || this.waitingLogin) {
+        LoadingProgress().width(22).height(22).color(this.palette().primary)
+      } else if (this.loggedIn) {
+        Button({ type: ButtonType.Circle }) {
+          SymbolGlyph($r('sys.symbol.arrow_right_and_square'))
+            .fontSize(20).fontColor([this.palette().error])
+        }
+        .width(44).height(44).padding(0)
+        .backgroundColor(this.palette().surface2)
+        .accessibilityText(this.strings().signOut)
+        .enabled(!this.busy && !this.importBusy && this.storageReady)
+        .onClick(() => { this.confirmSignOut(); })
+      } else if (this.huaweiLoginAvailable && this.loginMode !== 'manual') {
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([this.palette().muted])
+      }
+    }
+    .width('100%').constraintSize({ minHeight: 64 })
+    .alignItems(VerticalAlign.Center)
+    .focusable(!this.loggedIn)
+    .onClick(() => {
+      if (!this.loggedIn && this.huaweiLoginAvailable && this.loginMode !== 'manual') {
+        this.startHuaweiLogin();
+      }
+    })
+  }
+
+  @Builder
+  DeveloperOptionsRow() {
+    Row({ space: 12 }) {
+      Text(this.strings().developerOptions)
+        .fontSize(15).fontColor(this.palette().fg).layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(16).fontColor([this.palette().muted])
+    }
+    .width('100%').constraintSize({ minHeight: 56 })
+    .padding({ left: 16, right: 14 })
+    .alignItems(VerticalAlign.Center)
+    .enabled(this.storageReady && !this.accountBusy && !this.busy && !this.waitingLogin && this.loginMode !== 'manual')
+    .focusable(true)
+    .onClick(() => { this.navPathStack.pushPath({ name: 'developer' }); })
+  }
+
+  @Builder
+  DeveloperPage() {
+    Scroll() {
+      Column({ space: 24 }) {
           Column() {
-            this.SectionTitle({ title: this.strings().accountSection })
+            this.SectionTitle({ title: this.strings().authModeTitle })
             Column({ space: 12 }) {
-              Row({ space: 10 }) {
-                SymbolGlyph(this.accountSignedIn() ?
-                  $r('sys.symbol.checkmark_circle_fill') : $r('sys.symbol.info_circle_fill'))
-                  .fontSize(20)
-                  .fontColor([this.accountSignedIn() ? this.palette().primary : this.palette().warn])
-                Column({ space: 3 }) {
-                  Text(this.accountStatusText())
-                    .fontSize(15)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().fg)
-                    .width('100%')
-                  if (this.profileExpiresAt > 0) {
-                    Text(formatString(this.strings().profileValidUntil, [this.profileDate()]))
-                      .fontSize(12)
-                      .fontColor(this.palette().muted)
-                      .lineHeight(18)
-                      .width('100%')
-                  } else {
-                    Text(this.strings().accountSetupHint)
-                      .fontSize(12)
-                      .fontColor(this.palette().muted)
-                      .lineHeight(18)
-                      .width('100%')
-                  }
-                }
-                .layoutWeight(1)
-                .alignItems(HorizontalAlign.Start)
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Top)
-              if (this.renewalStatus === 'due' || this.renewalStatus === 'expired') {
-                Text(this.renewalStatus === 'expired' ? this.strings().renewalExpired :
-                  formatString(this.strings().renewalDue, [`${this.renewalDays}`]))
-                  .fontSize(12)
-                  .fontColor(this.palette().error)
-                  .lineHeight(18)
-                  .width('100%')
-              }
-              Text(this.strings().authModeTitle)
-                .fontSize(12)
-                .fontColor(this.palette().muted)
-                .width('100%')
               Row({ space: 8 }) {
                 Button(this.strings().authModeService)
                   .enabled(!this.busy && !this.accountBusy && this.storageReady)
@@ -2716,20 +2752,7 @@ struct Index {
                 .width('100%')
               } else {
                 if (this.loggedIn) {
-                  Button(this.strings().signOut)
-                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
-                    .width('100%')
-                    .height(42)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette().primary)
-                    .backgroundColor(this.palette().primaryContainer)
-                    .borderRadius(12)
-                    .onClick(() => {
-                      this.confirmClear(this.strings().signOut, () => {
-                        this.logoutHuawei();
-                      });
-                    })
+                  Text(this.strings().signOutToConfigure).fontSize(13).fontColor(this.palette().muted).width('100%')
                 } else {
                   Text(this.strings().oauthClientIdLabel)
                     .fontSize(12)
@@ -2797,89 +2820,18 @@ struct Index {
                         this.saveAccountConfig(true);
                       })
                   }
-                  Row({ space: 10 }) {
-                    Button(this.strings().saveConfig)
-                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
-                      .layoutWeight(1)
-                      .height(42)
-                      .fontSize(13.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette().primary)
-                      .backgroundColor(this.palette().primaryContainer)
-                      .borderRadius(12)
-                      .onClick(() => {
-                        this.saveAccountConfig(false);
-                      })
-                    Button(this.strings().signInHuawei)
-                      .enabled(!this.busy && !this.accountBusy && !this.waitingLogin && this.storageReady)
-                      .layoutWeight(1)
-                      .height(42)
-                      .fontSize(13.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette().onPrimary)
-                      .backgroundColor(this.palette().primary)
-                      .borderRadius(12)
-                      .onClick(() => {
-                        this.startHuaweiLogin();
-                      })
-                  }
-                  .width('100%')
-                  if (this.waitingLogin) {
-                    Row({ space: 10 }) {
-                      LoadingProgress()
-                        .width(20)
-                        .height(20)
-                        .color(this.palette().primary)
-                      Text(this.strings().signingInWaiting)
-                        .fontSize(12.5)
-                        .fontColor(this.palette().muted)
-                        .lineHeight(18)
-                        .layoutWeight(1)
-                      Button(this.strings().cancel)
-                        .height(34)
-                        .fontSize(12)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette().fg)
-                        .backgroundColor(this.palette().surface2)
-                        .borderRadius(10)
-                        .onClick(() => {
-                          this.cancelHuaweiLogin();
-                        })
-                    }
+                  Button(this.strings().saveConfig)
+                    .enabled(!this.busy && !this.accountBusy && this.storageReady)
                     .width('100%')
-                    .alignItems(VerticalAlign.Center)
-                  } else if (this.loginMode === 'manual') {
-                    Text(this.strings().manualCodeHint)
-                      .fontSize(12)
-                      .fontColor(this.palette().muted)
-                      .lineHeight(18)
-                      .width('100%')
-                    TextInput({ placeholder: this.strings().manualCodePlaceholder, text: this.manualCode })
-                      .onChange((value: string) => {
-                        this.manualCode = value;
-                      })
-                      .enabled(!this.busy && !this.accountBusy && this.storageReady)
-                      .width('100%')
-                      .height(44)
-                      .fontSize(14)
-                      .fontColor(this.palette().fg)
-                      .placeholderColor(this.palette().placeholder)
-                      .backgroundColor(this.palette().surface2)
-                      .borderRadius(12)
-                      .padding({ left: 14, right: 14 })
-                    Button(this.strings().confirmLogin)
-                      .enabled(!this.busy && !this.accountBusy && this.manualCode.trim() !== '' && this.storageReady)
-                      .width('100%')
-                      .height(42)
-                      .fontSize(14)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette().onPrimary)
-                      .backgroundColor(this.palette().primary)
-                      .borderRadius(12)
-                      .onClick(() => {
-                        this.submitManualCode();
-                      })
-                  }
+                    .height(42)
+                    .fontSize(13.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette().primary)
+                    .backgroundColor(this.palette().primaryContainer)
+                    .borderRadius(12)
+                    .onClick(() => {
+                      this.saveAccountConfig(false);
+                    })
                 }
               }
               if (this.accountBusy) {
@@ -2948,24 +2900,6 @@ struct Index {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-
-          Column() {
-            this.SectionTitle({ title: this.strings().appearance })
-            Column() {
-              this.AppearanceChoice(true)
-              Divider()
-                .color(this.palette().lineSoft)
-                .margin({ left: 16, right: 16 })
-              this.AppearanceChoice(false)
-            }
-            .width('100%')
-            .padding({ top: 4, bottom: 4 })
-            .backgroundColor(this.palette().surface)
-            .borderRadius(20)
-          }
-          .width('100%')
-          .alignItems(HorizontalAlign.Start)
-
           Column() {
             this.SectionTitle({ title: this.strings().importSigningTitle })
             Column({ space: 12 }) {
@@ -3140,6 +3074,103 @@ struct Index {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .padding({
+          left: 20 + this.safeLeft,
+          right: 20 + this.safeRight,
+          top: this.pageTopInset(),
+          bottom: this.bottomInset(),
+        })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .height('100%')
+      .align(Alignment.Top)
+      .scrollBar(BarState.Off)
+      .clipContent(ContentClipMode.BOUNDARY)
+      .edgeEffect(EdgeEffect.Spring)
+  }
+
+  @Builder
+  SettingsPage() {
+    // 同上：设置页无远端刷新语义，移除 Refresh；滚动位置由 settingsScroller 保持。
+    Scroll(this.settingsScroller) {
+        Column({ space: 24 }) {
+          if (!this.storageReady) {
+            if (this.legacyConflictPending) {
+              this.LegacyRebindGate()
+            } else {
+              this.StorageGateBanner()
+            }
+          }
+          if (this.legacyConflictMessage !== '') {
+            Text(this.legacyConflictMessage)
+              .fontSize(12.5)
+              .fontColor(this.palette().primary)
+              .lineHeight(18)
+              .width('100%')
+              .padding(14)
+              .backgroundColor(this.palette().primaryContainer)
+              .borderRadius(14)
+          }
+          Column() {
+            this.SectionTitle({ title: this.strings().accountSection })
+            Column({ space: 12 }) {
+              this.SettingsAccountRow()
+              if (!this.loggedIn) {
+                if (this.waitingLogin || this.loginMode === 'manual') {
+                  this.LoginProgress()
+                } else if (!this.huaweiLoginAvailable) {
+                  Text(this.strings().homeHuaweiSetupHint).fontSize(13).fontColor(this.palette().muted).width('100%')
+                } else if (this.usesIdeLogin) {
+                  Text(this.strings().ideLoginNotice).fontSize(13).fontColor(this.palette().muted).width('100%')
+                }
+              } else if (this.profileExpiresAt > 0) {
+                Text(formatString(this.strings().profileValidUntil, [this.profileDate()]))
+                  .fontSize(13).fontColor(this.palette().muted).width('100%')
+              }
+              if (this.renewalStatus === 'due' || this.renewalStatus === 'expired') {
+                Text(this.renewalStatus === 'expired' ? this.strings().renewalExpired :
+                  formatString(this.strings().renewalDue, [`${this.renewalDays}`]))
+                  .fontSize(12)
+                  .fontColor(this.palette().error)
+                  .lineHeight(18)
+                  .width('100%')
+              }
+              if (this.accountError !== '') {
+                Text(this.accountError)
+                  .fontSize(12)
+                  .fontColor(this.palette().error)
+                  .lineHeight(18)
+                  .width('100%')
+              }
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('100%')
+            .padding(16)
+            .backgroundColor(this.palette().surface)
+            .borderRadius(20)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            this.SectionTitle({ title: this.strings().appearance })
+            Column() {
+              this.AppearanceChoice(true)
+              Divider()
+                .color(this.palette().lineSoft)
+                .margin({ left: 16, right: 16 })
+              this.AppearanceChoice(false)
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+            .backgroundColor(this.palette().surface)
+            .borderRadius(20)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
 
           Column() {
             this.SectionTitle({ title: this.strings().about })
@@ -3177,7 +3208,19 @@ struct Index {
                 this.InfoRow({ label: this.strings().techStack, value: this.strings().techStackValue })
               }
               .width('100%')
-              .padding({ left: 16, right: 16 })
+              .padding({ left: 16, right: 16, bottom: 4 })
+            }
+            .width('100%')
+            .backgroundColor(this.palette().surface)
+            .borderRadius(20)
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            this.SectionTitle({ title: this.strings().projectSupport })
+            Column() {
+              this.DeveloperOptionsRow()
               Divider()
                 .color(this.palette().lineSoft)
                 .margin({ left: 16, right: 16 })

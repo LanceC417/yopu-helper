@@ -1,7 +1,9 @@
 //! Read the OS debugging user's local TCP listener through the kernel ABI.
 //! This sends no TCP connections and exposes no other applications' sockets.
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 use std::io;
 
+#[cfg(any(test, target_os = "linux", target_env = "ohos"))]
 fn listener(message: &[u8]) -> Option<u16> {
     // inet_diag_msg from the SDK's linux/inet_diag.h, in native byte order
     // except network addresses and ports.
@@ -76,6 +78,7 @@ fn ports(family: u8) -> io::Result<Vec<u16>> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 pub fn debug_listener() -> io::Result<Option<u16>> {
     #[cfg(any(target_os = "linux", target_env = "ohos"))]
     {

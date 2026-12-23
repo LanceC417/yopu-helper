@@ -2,9 +2,9 @@
 
 macOS 和 Windows 使用 Tauri 2、Vue 3 和 Rust。默认使用内置 HDC 连接设备，在线申请的材料由内置 Rust 核心签名。导入旧版离线材料仍需外部签名工具。详见[构建指南](../../docs/build.md)和[使用说明](../../docs/usage.md)。
 
-## OAuth / Service Account 配置
+## 华为登录配置
 
-仓库默认未配置平台授权。打包时可通过 `YOPU_OAUTH_CLIENT_ID` 注入获批的公开客户端 ID。自定义配置见[签名说明](../../docs/signing.md)。以下环境变量也可在本机运行时设置。
+默认使用[开发工具登录](../../docs/huawei-access.md)，内置 `1007`。如需替换可设置 `YOPU_DEVECO_APP_ID`。以下为可选的平台 OAuth 配置。打包时可通过 `YOPU_OAUTH_CLIENT_ID` 注入获批的公开客户端 ID。自定义配置见[签名说明](../../docs/signing.md)。以下环境变量也可在本机运行时设置。
 
 ```bash
 export YOPU_OAUTH_CLIENT_ID="your-client-id"
@@ -12,11 +12,11 @@ export YOPU_OAUTH_REDIRECT_URI="http://127.0.0.1:17840/callback"
 export YOPU_OAUTH_CLIENT_SECRET="optional-secret"
 ```
 
-默认回调地址为 `http://127.0.0.1:17840/callback`。请在华为开发者联盟的 OAuth 应用里登记同一个回调地址；点击登录后，浏览器授权完成会自动回跳到本机并换取 token，无需手动复制授权码。如果控制台只接受 `https://` 回调地址，填写该地址后应用会退回“手动粘贴授权码”的流程。设置页也提供“复制回调地址”按钮。
+默认回调地址为 `http://127.0.0.1:17840/callback`。使用平台 OAuth 时请在华为开发者联盟的 OAuth 应用里登记同一个回调地址；点击登录后，浏览器授权完成会自动回跳到本机并换取 token，无需手动复制授权码。如果控制台只接受 `https://` 回调地址，填写该地址后应用会退回“手动粘贴授权码”的流程。设置页也提供“复制回调地址”按钮。
 
 client_id 是公共标识而非秘密；任何 secret、私钥、证书都不要提交到仓库。环境变量优先级高于应用内设置。
 
-Service Account 配置无需上述环境变量：在设置页切换认证方式为 Service Account，选择 AGC 下载的私有密钥 JSON 并填写 `appId` 后导入。私钥仅保存在系统安全存储中。
+每次安装和续签都需要可用的个人华为登录会话。服务账号、已有签名和导入材料均不能跳过登录。
 
 ## 风险提示
 

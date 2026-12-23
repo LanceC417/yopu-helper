@@ -31,7 +31,7 @@
     "desktop:tauri": "npm --prefix apps/desktop run tauri --",
     "icons:generate": "node apps/desktop/scripts/generate-icons.mjs",
     "android:assemble": "apps/android/gradlew -p apps/android assembleDebug",
-    "harmony:assemble": "apps/harmony/hvigorw --mode module -p product=default -p buildMode=debug assembleHap --no-daemon",
+    "harmony:assemble": "apps/harmony/hvigorw --mode module -p product=development -p buildMode=debug assembleHap --no-daemon",
     "desktop:dmg": "bash apps/desktop/scripts/build-dmg.sh"
   }
 }

@@ -105,9 +105,9 @@ export async function pickMaterial(ctx: common.UIAbilityContext, suffix: string,
   const rand: number = Math.floor(Math.random() * 1000000);
   // P0-1：每次选取使用独立会话目录，选材只替换对应槽位；绝不在此清掉其他槽位或服务账号暂存。
   const dir: string = `${ctx.filesDir}/imported/tmp-${stamp}-${rand}-${pickSequence}`;
-  fs.mkdirSync(dir, true);
   const path: string = `${dir}/${safe}`;
   try {
+    fs.mkdirSync(dir, true);
     fs.copyFileSync(uri, path);
     const size: number = fs.statSync(path).size;
     if (size <= 0) {

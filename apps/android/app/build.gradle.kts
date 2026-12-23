@@ -14,7 +14,14 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-        val oauthClient = providers.environmentVariable("YOPU_OAUTH_CLIENT_ID").orNull.orEmpty()
+        val platformClient = providers.environmentVariable("YOPU_OAUTH_CLIENT_ID").orNull.orEmpty().trim()
+        val ideClient = providers.environmentVariable("YOPU_DEVECO_APP_ID").orNull.orEmpty().trim()
+        require(ideClient.isEmpty() || (platformClient.isEmpty() && ideClient.matches(Regex("[0-9]{1,64}"))))
+        val oauthClient = when {
+            ideClient.isNotEmpty() -> "deveco.$ideClient"
+            platformClient.isNotEmpty() -> platformClient
+            else -> "deveco.1007"
+        }
         require(oauthClient.matches(Regex("[A-Za-z0-9_.-]*")))
         buildConfigField("String", "OAUTH_CLIENT_ID", "\"$oauthClient\"")
 

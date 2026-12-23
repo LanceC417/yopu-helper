@@ -1,8 +1,13 @@
 //! Read-only neighbour enumeration when an app cannot read /proc/net/arp.
 use std::io;
-use std::sync::atomic::{AtomicBool,Ordering};
-use std::time::{Duration,Instant};
+use std::sync::atomic::AtomicBool;
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
+use std::time::Duration;
 
+#[cfg(any(test, target_os = "linux", target_env = "ohos"))]
 fn record(body:&[u8])->Option<(u32,[u8;4],[u8;6])>{
     if body.len()<12||body[0]!=2{return None;}
     let state=u16::from_ne_bytes(body[8..10].try_into().ok()?);

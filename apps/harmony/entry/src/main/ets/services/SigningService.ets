@@ -230,8 +230,29 @@ function nowUnix(): number {
 }
 
 function ensureDir(path: string): void {
-  if (!fs.accessSync(path)) {
-    fs.mkdirSync(path, true);
+  try {
+    if (!fs.accessSync(path)) {
+      fs.mkdirSync(path, true);
+    }
+  } catch (error) {
+    throw error as Error;
+  }
+}
+
+// Preserve original file errors for the transaction owner to roll back.
+function copyFileStrict(src: string, dst: string): void {
+  try {
+    fs.copyFileSync(src, dst);
+  } catch (error) {
+    throw error as Error;
+  }
+}
+
+function readTextStrict(path: string): string {
+  try {
+    return fs.readTextSync(path);
+  } catch (error) {
+    throw error as Error;
   }
 }
 
@@ -344,7 +365,7 @@ function copyToNewPath(src: string, dst: string): void {
     ensureDir(parent);
   }
   removeIfExists(dst);
-  fs.copyFileSync(src, dst);
+  copyFileStrict(src, dst);
 }
 
 /** 覆盖既有目标文件：不预先删除目标，失败时旧字节仍在（配合 journal/备份恢复）。 */
@@ -353,7 +374,7 @@ function overwriteFromSource(src: string, dst: string): void {
   if (parent !== '') {
     ensureDir(parent);
   }
-  fs.copyFileSync(src, dst);
+  copyFileStrict(src, dst);
 }
 
 function utf8Encode(input: string): Uint8Array {
@@ -391,12 +412,16 @@ function writeBytes(path: string, data: Uint8Array): void {
   if (parent !== '') {
     ensureDir(parent);
   }
-  const file: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
   try {
-    const buffer: ArrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-    fs.writeSync(file.fd, buffer);
-  } finally {
-    fs.closeSync(file);
+    const file: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      const buffer: ArrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+      fs.writeSync(file.fd, buffer);
+    } finally {
+      fs.closeSync(file);
+    }
+  } catch (error) {
+    throw error as Error;
   }
 }
 
@@ -1329,13 +1354,14 @@ export class SigningService {
         throw new Error('证书格式无效：缺少 CERTIFICATE 标识。');
       }
       await this.verifyMaterialBinding(stageKey, stageCert, '导入的签名材料');
-      fs.copyFileSync(profilePath, stageProfile);
+      copyFileStrict(profilePath, stageProfile);
       if (!fileNonEmpty(stageProfile)) {
         throw new Error('Profile 文件为空。');
       }
       let expiry: number = 0;
       try {
         expiry = await this.transport.profileExpiry(stageProfile);
+        await this.transport.verifyProfile(stageKey, stageCert, stageProfile);
       } catch (err) {
         throw new Error('Profile 解析失败：' + (err as Error).message);
       }
@@ -1645,14 +1671,14 @@ export class SigningService {
       if (!fileNonEmpty(claimPath) || !fileNonEmpty(keyPath) || !fileNonEmpty(csrPath)) {
         throw new Error('上次证书申请需要核对，本次不会重复申请。');
       }
-      const claim: PendingCertificate = JSON.parse(fs.readTextSync(claimPath)) as PendingCertificate;
+      const claim: PendingCertificate = JSON.parse(readTextStrict(claimPath)) as PendingCertificate;
       if (claim.scope !== scope || !/^yopu-helper-debug-[a-f0-9]{32}$/.test(claim.name) ||
-        claim.csrSha256 !== sha256Hex(normalizeCsrPem(fs.readTextSync(csrPath)))) {
+        claim.csrSha256 !== sha256Hex(normalizeCsrPem(readTextStrict(csrPath)))) {
         throw new Error('本地证书申请记录不匹配，已停止重复申请。');
       }
       // A downloaded, key-bound certificate is reusable even when Profile acquisition had failed.
       if (fileNonEmpty(idPath) && fileNonEmpty(certPath)) {
-        const certId: string = fs.readTextSync(idPath).trim();
+        const certId: string = readTextStrict(idPath).trim();
         if (certId === '') { throw new Error('上次证书申请记录不完整。'); }
         await this.verifyMaterialBinding(keyPath, certPath, '待恢复的调试证书');
         this.checkCertificateOwner(scope, principal);
@@ -1676,25 +1702,32 @@ export class SigningService {
       if (currentCerts.length >= 3) {
         throw new Error('调试证书名额已满（3 张）。请在华为开发者中心核对证书，本应用不会撤销任何证书。');
       }
-      // As soon as local creation begins, a crash must not turn into an automatic retry.
-      ensureDir(pendingDir);
-      let csr: string = await this.transport.generateKeypair(keyPath, csrPath);
-      if (csr === undefined || csr === null || csr.trim() === '') {
-        csr = fs.readTextSync(csrPath);
+      // No network write has happened yet. Discard only this attempt on local
+      // preparation failure. Once POST starts, preserve the evidence even on timeout.
+      let request: CertRequest;
+      try {
+        ensureDir(pendingDir);
+        let csr: string = await this.transport.generateKeypair(keyPath, csrPath);
+        if (csr === undefined || csr === null || csr.trim() === '') {
+          csr = fs.readTextSync(csrPath);
+        }
+        if (csr === undefined || csr === null || csr.trim() === '' || !fileNonEmpty(keyPath) || !fileNonEmpty(csrPath)) {
+          throw new Error('本地 CSR 为空，无法申请调试证书。');
+        }
+        const normalized: string = normalizeCsrPem(csr);
+        const onDisk: string = normalizeCsrPem(fs.readTextSync(csrPath));
+        if (normalized !== onDisk) { throw new Error('本地 CSR 不匹配，已停止申请。'); }
+        const name: string = 'yopu-helper-debug-' + sha256Hex(scope + '|' + normalized).substring(0, 32);
+        const claim: PendingCertificate = { scope: scope, name: name, csrSha256: sha256Hex(normalized) };
+        const claimText: string = JSON.stringify(claim);
+        writeTextFile(claimPath, claimText);
+        if (fs.readTextSync(claimPath) !== claimText) { throw new Error('无法保存证书申请记录。'); }
+        this.checkCertificateOwner(scope, principal);
+        request = { csr: normalized, certName: name, certType: 1 };
+      } catch (err) {
+        removeTree(pendingDir);
+        throw err as Error;
       }
-      if (csr === undefined || csr === null || csr.trim() === '' || !fileNonEmpty(keyPath) || !fileNonEmpty(csrPath)) {
-        throw new Error('本地 CSR 为空，无法申请调试证书。');
-      }
-      const normalized: string = normalizeCsrPem(csr);
-      const onDisk: string = normalizeCsrPem(fs.readTextSync(csrPath));
-      if (normalized !== onDisk) { throw new Error('本地 CSR 不匹配，已停止申请。'); }
-      const name: string = 'yopu-helper-debug-' + sha256Hex(scope + '|' + normalized).substring(0, 32);
-      const claim: PendingCertificate = { scope: scope, name: name, csrSha256: sha256Hex(normalized) };
-      const claimText: string = JSON.stringify(claim);
-      writeTextFile(claimPath, claimText);
-      if (fs.readTextSync(claimPath) !== claimText) { throw new Error('无法保存证书申请记录。'); }
-      this.checkCertificateOwner(scope, principal);
-      const request: CertRequest = { csr: normalized, certName: name, certType: 1 };
       const text: string = await this.auth.agcSend(http.RequestMethod.POST, '/publish/v3/cert', JSON.stringify(request));
       const parsed: CertResponse = JSON.parse(text) as CertResponse;
       if (parsed.certInfo === undefined) { throw new Error('证书接口响应缺少 certInfo。'); }
@@ -1830,8 +1863,12 @@ export class SigningService {
     }
     const activeDir: string = this.activeVersionDir(SOURCE_ONLINE);
     const cachedCertId: string = this.getMeta(META_ONLINE_CERT_ID, '').trim();
+    const previousApp: string = this.getMeta(META_CACHE_APPID, '');
+    const sameTeam: boolean = principal.startsWith('oauth:deveco.') &&
+      /^ide:[0-9]{1,64}:[A-Za-z0-9_.]+$/.test(previousApp) && /^ide:[0-9]{1,64}:[A-Za-z0-9_.]+$/.test(appId) &&
+      previousApp.split(':')[1] === appId.split(':')[1];
     const bindingOk: boolean = principal !== '' && appId !== '' &&
-      this.getMeta(META_CACHE_PRINCIPAL, '') === principal && this.getMeta(META_CACHE_APPID, '') === appId;
+      this.getMeta(META_CACHE_PRINCIPAL, '') === principal && (previousApp === appId || sameTeam);
     const reusableCert: boolean = bindingOk && activeDir !== '' && cachedCertId !== '' &&
       fileNonEmpty(activeDir + '/' + KEY_FILE) && fileNonEmpty(activeDir + '/' + CSR_FILE) &&
       fileNonEmpty(activeDir + '/' + CERT_FILE) && await this.bindingIsValid(activeDir + '/' + KEY_FILE,
@@ -1923,7 +1960,7 @@ export class SigningService {
       if (!reused) {
         const pendingDir: string = this.pendingCertificateDir(this.certificateAttemptScope(certOwner, appId, authMode));
         if (fileNonEmpty(pendingDir + '/cert-id.txt') &&
-          fs.readTextSync(pendingDir + '/cert-id.txt').trim() === certId) {
+          readTextStrict(pendingDir + '/cert-id.txt').trim() === certId) {
           removeTree(pendingDir);
         }
       }
@@ -1996,6 +2033,7 @@ export class SigningService {
     log: EventLog, expectedSource: string = '', expectedDevice: string = '', expectedBundle: string = '',
     cancelled?: () => boolean, expectedInputSha256: string = '', expectedSourceBinding: string = ''): Promise<SignResult> {
     this.checkInstallCancellation(cancelled);
+    const session: string = await this.auth.requireHuaweiSession();
     log('prepare', '');
     // 公开入口第一步完成恢复/持久化校验，再读取来源；崩溃前未提交的导入不得误导首次在线签装。
     await this.prepareStorage();
@@ -2021,6 +2059,23 @@ export class SigningService {
     if (udidValue === '' || udidValue.length > 512) { throw new Error('无法读取设备信息，请重新连接。'); }
     this.checkInstallCancellation(cancelled);
     const deviceId: string = sha256Hex(udidValue);
+    if (!this.forceRefresh && expectedDevice === '' && expectedSourceBinding === '') {
+      const route: string = await this.transport.installRoute(hapPath, udidValue);
+      if (route === 'original') {
+        await assertHapSha256(hapPath, inputSha256);
+        if (await this.auth.requireHuaweiSession() !== session ||
+          (await this.transport.udid(target)).trim() !== udidValue) {
+          throw new Error('账号或设备已变化，请重新连接。');
+        }
+        this.checkInstallCancellation(cancelled);
+        log('installing', '');
+        await this.transport.install(target, hapPath);
+        log('installed', '');
+        return { signedPath: hapPath, deviceId: '', bundleName: '', expiresAt: 0,
+          inputSha256: inputSha256, sourceBinding: '' };
+      }
+      if (route !== 'sign') { throw new Error('无法判断安装包签名。'); }
+    }
     let operationPrincipal: string = '';
     let operationAppId: string = '';
     if (imported && expectedDevice !== '') {
@@ -2142,6 +2197,10 @@ export class SigningService {
       (this.auth.principalId().trim() !== operationPrincipal || this.auth.getSigningAppId().trim() !== operationAppId))) {
       throw new Error('安装前账号或签名来源已变化，已停止。');
     }
+    if (await this.auth.requireHuaweiSession() !== session) {
+      throw new Error('登录账号已变化，请重新确认。');
+    }
+    this.checkInstallCancellation(cancelled);
     log('installing', '');
     const output: string = await this.transport.install(target, signedPath);
     log('installed', '');

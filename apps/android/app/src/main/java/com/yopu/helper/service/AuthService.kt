@@ -178,7 +178,8 @@ class AuthService(
     })
 
     fun init() {
-        clientId = prefs.getString(KEY_CLIENT_ID, com.yopu.helper.BuildConfig.OAUTH_CLIENT_ID)?.trim().orEmpty()
+        clientId = prefs.getString(KEY_CLIENT_ID, null)?.trim().orEmpty()
+            .ifBlank { com.yopu.helper.BuildConfig.OAUTH_CLIENT_ID }
         val saved = prefs.getString(KEY_REDIRECT_URI, DEFAULT_REDIRECT_URI)?.trim().orEmpty()
         redirectUri = saved.ifEmpty { DEFAULT_REDIRECT_URI }
         clientSecret = openSealed(KEY_CLIENT_SECRET_CIPHER).orEmpty()
@@ -226,6 +227,10 @@ class AuthService(
         teamOwner = current
         teamId = team
         resolvedApp = ""
+        if (clientId.startsWith("deveco.")) {
+            resolvedApp = "ide:$team:$bundle"
+            return
+        }
         val path = "/publish/v2/appid-list?packageName=${encodeForm(bundle)}&packageTypes=7"
         val apps = JSONObject(agcSend("GET", path))
         val id = resolveApp(apps, bundle)
@@ -252,10 +257,32 @@ class AuthService(
         return OAuthSessionPolicy.fingerprint(current.sessionId)
     }
 
+    fun signingFingerprint(): String {
+        val current = token ?: return ""
+        return OAuthSessionPolicy.signingFingerprint(clientId, current.refreshToken, current.sessionId)
+    }
+
     fun isServiceAccountConfigured(): Boolean =
         !prefs.getString(KEY_SA_CIPHER, null).isNullOrEmpty() && saKeyId.isNotEmpty()
 
     fun isConfigured(): Boolean = clientId.trim().isNotEmpty() && redirectUri.trim().isNotEmpty()
+
+    private fun sessionMatches(value: TokenData) =
+        if (clientId.startsWith("deveco.")) OAuthSessionPolicy.signingFingerprint(clientId, value.refreshToken, value.sessionId).isNotEmpty()
+        else !value.refreshToken.startsWith("ide:")
+
+    fun hasHuaweiSession(): Boolean = authMode == AUTH_MODE_OAUTH && isConfigured() &&
+        token?.let { sessionMatches(it) && it.accessToken.isNotBlank() && (it.expiresAt > nowUnix() || it.refreshToken.isNotEmpty()) } == true
+
+    suspend fun requireHuaweiSession(): String {
+        check(hasHuaweiSession()) { "请先登录华为账号。" }
+        val active = ensureToken()
+        val identity = authTokenFingerprint()
+        check(hasHuaweiSession() && token === active && active.expiresAt > nowUnix() && identity.isNotBlank()) {
+            "华为登录已变化，请重新登录。"
+        }
+        return identity
+    }
 
     fun isLoggedIn(): Boolean {
         if (authMode == AUTH_MODE_SERVICE_ACCOUNT) return isServiceAccountConfigured()
@@ -396,6 +423,9 @@ class AuthService(
     }
 
     private fun authorizeUrl(config: OAuthClientConfig, state: String): String =
+        if (config.clientId.startsWith("deveco.")) {
+            config.ideLoginUrl(state)
+        } else
         "$OAUTH_AUTHORIZE_URL?response_type=code&client_id=${encodeForm(config.clientId)}" +
             "&redirect_uri=${encodeForm(config.redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline&state=${encodeForm(state)}"
 
@@ -423,7 +453,37 @@ class AuthService(
         check(result.kind == "success") { result.message }
     }
 
+    /** Only the shared adapter selects endpoints. Never propagate a URL or token from a network exception. */
+    private suspend fun ideRequest(input: JSONObject): String = withContext(Dispatchers.IO) {
+        repeat(4) {
+            val plan = JSONObject(transport.ideStep(input.toString()))
+            if (plan.has("value")) return@withContext plan.getString("value")
+            val fields = plan.getJSONObject("headers")
+            val headers = fields.keys().asSequence().associateWith { fields.getString(it) }
+            val body = if (plan.has("body")) plan.getString("body") else null
+            val response = try {
+                requestText(plan.getString("url"), if (body == null) "GET" else "POST", headers, body)
+            } catch (_: IOException) {
+                error("无法连接华为开发工具服务，请检查网络。")
+            }
+            check(response.status != 401) { "请重新登录华为账号。" }
+            check(response.status in 200..299) { "华为开发工具请求失败，请检查账号和接口授权。" }
+            input.put("next", plan.getString("next")).put("reply", response.text)
+        }
+        error("开发工具请求未完成。")
+    }
+
+    private suspend fun ideSession(client: String, code: String, current: TokenData?): TokenData {
+        val input = JSONObject().put("client", client).put("code", code)
+            .put("path", if (current == null) "login" else "refresh")
+            .put("ticket", current?.refreshToken.orEmpty())
+        val data = JSONObject(ideRequest(input))
+        return TokenData(data.getString("access_token"), data.getString("refresh_token"),
+            nowUnix() + data.getLong("expires_in"), current?.sessionId ?: OAuthSessionPolicy.newSessionId())
+    }
+
     private suspend fun exchangeCode(code: String, config: OAuthClientConfig): TokenData {
+        if (config.clientId.startsWith("deveco.")) return ideSession(config.clientId, code, null)
         var body = "grant_type=authorization_code&code=${encodeForm(code)}" +
             "&client_id=${encodeForm(config.clientId)}&redirect_uri=${encodeForm(config.redirectUri)}"
         if (config.clientSecret.isNotEmpty()) body += "&client_secret=${encodeForm(config.clientSecret)}"
@@ -441,6 +501,7 @@ class AuthService(
     /** 返回有效 access token；过期前 120 秒内自动使用 refresh_token 续期。 */
     suspend fun ensureToken(): TokenData {
         val current = token ?: throw IllegalStateException("尚未登录华为账号，请先在设置中登录或导入 Service Account。")
+        check(sessionMatches(current)) { "登录配置已变化，请重新登录。" }
         val refreshClient = clientId
         val refreshRedirect = redirectUri
         if (current.accessToken.isNotEmpty() && current.expiresAt > nowUnix() + 120) {
@@ -449,6 +510,15 @@ class AuthService(
         if (current.refreshToken.isEmpty()) {
             if (current.accessToken.isNotEmpty() && current.expiresAt > nowUnix()) return current
             throw IllegalStateException("登录已过期，请重新登录华为账号。")
+        }
+        if (refreshClient.startsWith("deveco.")) {
+            val updated = ideSession(refreshClient, "", current)
+            synchronized(login) {
+                check(token === current && clientId == refreshClient && redirectUri == refreshRedirect) { "续期期间账号已变化，请重新登录。" }
+                storeToken(updated)
+                token = updated
+            }
+            return updated
         }
         var body = "grant_type=refresh_token&client_id=${encodeForm(clientId)}" +
             "&refresh_token=${encodeForm(current.refreshToken)}"
@@ -646,9 +716,15 @@ class AuthService(
     /** 调用官方 AGC Connect API（统一支持 Service Account 与 OAuth），返回原始 JSON 文本。 */
     suspend fun agcSend(method: String, path: String, body: String? = null): String {
         val headers = authHeaders().toMutableMap()
-        if (headers.containsKey("oauth2Token") && (path.startsWith("/publish/") || path.startsWith("/cds/"))) {
+        if (headers.containsKey("oauth2Token") && (path.startsWith("/publish/") || path.startsWith("/cds/") || path == "object")) {
             check(teamOwner == owner() && teamId.isNotBlank()) { "华为账号授权已变化，请重新确认安装。" }
             headers[if (path.startsWith("/cds/")) "userID" else "teamId"] = teamId
+        }
+        if (headers.containsKey("oauth2Token") && clientId.startsWith("deveco.")) {
+            val active = requireToken()
+            check(sessionMatches(active) && headers["oauth2Token"] == active.accessToken) { "请重新登录华为账号。" }
+            return ideRequest(JSONObject().put("client", clientId).put("path", path).put("body", body)
+                .put("team", teamId).put("ticket", active.refreshToken).put("access", active.accessToken))
         }
         if (body != null) headers["Content-Type"] = "application/json"
         val result = withContext(Dispatchers.IO) {
@@ -678,9 +754,13 @@ class AuthService(
 
     /** 下载 AGC 返回的证书 / Profile 临时下载地址。 */
     suspend fun agcDownload(url: String, label: String): ByteArray {
+        val download = if (url.startsWith("ide-object:")) {
+            check(clientId.startsWith("deveco.") && authMode == AUTH_MODE_OAUTH) { "登录配置已变化。" }
+            JSONObject(agcSend("POST", "object", JSONObject().put("object", url.removePrefix("ide-object:")).toString())).getString("url")
+        } else url
         if (url.trim().isEmpty()) throw IllegalStateException("AGC 未返回${label}下载地址。")
         return withContext(Dispatchers.IO) {
-            val conn = URL(AgcDownloadPolicy.checkedUrl(url)).openConnection() as HttpURLConnection
+            val conn = URL(AgcDownloadPolicy.checkedUrl(download)).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 30000

@@ -693,6 +693,8 @@ async fn interactive_shell_loop(
     result
 }
 
+// Retained upstream CLI entry; the in-process helper uses Client directly.
+#[allow(dead_code)]
 pub async fn run_client_mode(parsed_cmd: ParsedCommand) -> io::Result<()> {
     match parsed_cmd.command {
         Some(HdcCommand::KernelServerStart) => {

@@ -139,7 +139,7 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
 }
 /// 自签测试证书 DER：结构真实（v3/TBS/有效期/SPKI/真实 ECDSA 签名），
 /// 且满足签名流水线 parse_certificates 的解析要求。
-fn build_test_cert_der(secret: &SecretKey) -> Vec<u8> {
+pub(crate) fn build_test_cert_der(secret: &SecretKey) -> Vec<u8> {
     let point = secret.public_key().to_encoded_point(false);
     let ec_alg = {
         let mut content = der_oid(&[1, 2, 840, 10045, 2, 1]);
@@ -320,12 +320,13 @@ pub(crate) fn debug_profile_json_with_bundle_name(
     bundle_name: &str,
 ) -> Vec<u8> {
     // 用 serde_json 编码，确保含引号/反斜杠/通配元字符的测试包名仍是合法 JSON 字符串。
-    let encoded_bundle =
-        serde_json::to_string(bundle_name).expect("测试 bundle-name JSON 编码失败");
-    format!(
-        "{{\"type\":\"debug\",\"bundle-info\":{{\"app-identifier\":\"DEBUG_LIB_ID\",\"bundle-name\":{encoded_bundle}}},\"validity\":{{\"not-before\":{not_before},\"not-after\":{not_after}}}}}"
-    )
-    .into_bytes()
+    let developer = pem_encode("CERTIFICATE", &build_test_cert_der(&test_secret()));
+    serde_json::to_vec(&serde_json::json!({
+        "type": "debug",
+        "bundle-info": {"app-identifier":"DEBUG_LIB_ID", "bundle-name": bundle_name, "development-certificate": developer},
+        "debug-info": {"device-id-type":"udid","device-ids":["test-device", "other-device"]},
+        "validity": {"not-before":not_before, "not-after":not_after}
+    })).unwrap()
 }
 
 /// 生成带默认测试包名（com.yopu.test）的 debug Profile JSON（保留既有调用方）。

@@ -268,7 +268,12 @@ async function scenarioBinding() {
     check(err !== null && /不匹配|损坏/.test(err.message), '4.5 已有缓存但绑定校验失败时拒绝签名', { err: err && err.message })
     check(verifyCalls >= 2 && keypairsAfter === keypairsBefore + 1, '4.6 先拒绝复用旧缓存绑定，再对新下载证书绑定复核并失败', { verifyCalls: verifyCalls, keypairsBefore: keypairsBefore, keypairsAfter: keypairsAfter })
     check(stats.signs === 0 && stats.installs === 0 && stats.signArgs.length === 0, '4.7 绑定失败 signHap/install 零调用', { signs: stats.signs, installs: stats.installs })
-    check(sameMeta(f.meta, baseline.meta) && sameFiles(f.files, baseline.files), '4.8 证书绑定失败后原在线缓存整套（元数据/文件/版本）保持', diffKeys(f.files, baseline.files))
+    // A transmitted certificate request must retain its claim and key outside active versions.
+    const delta = diffKeys(f.files, baseline.files)
+    const pending = base + 'pending-certificates/'
+    check(delta.added.some(p => p.endsWith('/claim.json')) && delta.added.some(p => p.endsWith('/key.pem')) &&
+      delta.added.every(p => p.startsWith(pending)) && !delta.changed.length && !delta.removed.length &&
+      sameMeta(f.meta, baseline.meta), '4.8 证书绑定失败后原在线缓存整套（元数据/文件/版本）保持', diffKeys(f.files, baseline.files))
     check(!hasRollbackResidue(f, on), '4.9 绑定失败后无日志/备份残留')
   }
   {

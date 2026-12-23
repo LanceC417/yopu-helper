@@ -2,7 +2,7 @@
 
 Android 16（API 36）及以上的有谱助手宿主端，用 Kotlin + Jetpack Compose 实现。
 
-通过 JNI 调用与鸿蒙端共用的 [Rust 传输库](../../docs/hdc.md)和签名核心。可连接另一台鸿蒙设备，在线申请或导入调试材料后签名安装，也可直接安装已签名的 HAP。详见[使用说明](../../docs/usage.md)和[签名说明](../../docs/signing.md)。
+通过 JNI 调用与鸿蒙端共用的 [Rust 传输库](../../docs/hdc.md)和签名核心。登录个人华为账号后连接另一台鸿蒙设备。助手检查原签名，按需准备调试材料并签名安装。详见[使用说明](../../docs/usage.md)和[签名说明](../../docs/signing.md)。
 
 ## 构建
 

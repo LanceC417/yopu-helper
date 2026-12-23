@@ -99,12 +99,38 @@ interface ServiceAccountJson {
 
 interface HttpHeader {
   Authorization?: string;
+  uid?: string;
+  jwtToken?: string;
+  refresh?: string;
   oauth2Token?: string;
   teamId?: string;
   userID?: string;
   'Content-Type'?: string;
   Accept?: string;
 }
+
+interface IdeInput {
+  client: string;
+  path: string;
+  code?: string;
+  access?: string;
+  ticket?: string;
+  team?: string;
+  body?: string;
+  reply?: string;
+  next?: string;
+}
+
+interface IdePlan {
+  url: string;
+  headers: HttpHeader;
+  body?: string;
+  next: string;
+  value?: string;
+}
+
+interface IdeObject { object: string; }
+interface IdeDownload { url: string; }
 
 interface TeamEntry { id: string; }
 interface TeamResponse { teams?: TeamEntry[]; }
@@ -771,6 +797,8 @@ async function requestText(url: string, method: http.RequestMethod, header: Http
       text = JSON.stringify(response.result);
     }
     return { status: response.responseCode as number, text: text };
+  } catch (error) {
+    throw error as Error;
   } finally {
     request.destroy();
   }
@@ -1357,7 +1385,7 @@ export class AuthService {
     const principal: string = this.principalId().trim();
     if (this.authMode === AUTH_MODE_OAUTH && principal !== '' && this.teamOwner === principal &&
       /^[0-9]{1,64}$/.test(this.teamId)) {
-      return 'team:' + this.teamId;
+      return 'team:' + this.teamId + (this.clientId.startsWith('deveco.') ? ':' + principal : '');
     }
     return principal;
   }
@@ -1385,6 +1413,10 @@ export class AuthService {
     this.teamId = teams.teams[0].id;
     this.teamOwner = owner;
     this.resolvedApp = '';
+    if (this.clientId.startsWith('deveco.')) {
+      this.resolvedApp = 'ide:' + this.teamId + ':' + bundle;
+      return;
+    }
     const path: string = '/publish/v2/appid-list?packageName=' + encodeURIComponent(bundle) + '&packageTypes=7';
     const apps: AppResponse = JSON.parse(await this.agcSend(http.RequestMethod.GET, path)) as AppResponse;
     if (this.principalId() !== owner || this.teamOwner !== owner) {
@@ -1483,6 +1515,11 @@ export class AuthService {
     if (this.oauthSessionId === '') {
       return '';
     }
+    if (client.startsWith('deveco.')) {
+      if (!this.sessionMatches(current)) { return ''; }
+      const uid: string = current.refreshToken.split(':')[2];
+      return 'oauth:' + client + ':' + sha256Hex('ide-owner-v1:' + client + ':' + uid);
+    }
     return `oauth:${client}:${this.oauthSessionId}`;
   }
 
@@ -1503,6 +1540,31 @@ export class AuthService {
     oauthSessionSequence += 1;
     const rand: number = Math.floor(Math.random() * 0x7fffffff);
     return `${Date.now().toString(36)}-${rand.toString(36)}-${oauthSessionSequence.toString(36)}`;
+  }
+
+  private sessionMatches(value: TokenData): boolean {
+    if (!this.clientId.startsWith('deveco.')) { return !value.refreshToken.startsWith('ide:'); }
+    const prefix: string = 'ide:' + this.clientId + ':';
+    return value.refreshToken.startsWith(prefix) &&
+      /^[0-9]{1,64}:[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$/.test(value.refreshToken.substring(prefix.length));
+  }
+
+  hasHuaweiSession(): boolean {
+    return this.authMode === AUTH_MODE_OAUTH && this.isLoggedIn() && this.token !== null && this.sessionMatches(this.token) && this.principalId() !== '';
+  }
+
+  async requireHuaweiSession(): Promise<string> {
+    if (!this.hasHuaweiSession()) {
+      throw new Error('请先登录华为账号。');
+    }
+    const active: TokenData = await this.ensureToken();
+    const identity: string = this.principalId();
+    if (this.authMode !== AUTH_MODE_OAUTH || identity === '' || this.token !== active ||
+      active.accessToken === '' || active.expiresAt <= nowUnix()) {
+      throw new Error('华为登录状态已变化，请重新登录。');
+    }
+    // Re-login while an install is running must stop it even for the same developer.
+    return this.clientId.startsWith('deveco.') ? identity + ':' + this.oauthSessionId : identity;
   }
 
   isLoggedIn(): boolean {
@@ -1729,10 +1791,14 @@ export class AuthService {
     if (current.startsWith(AUTH_ASSET_MANIFEST_PREFIX)) {
       previousHeader = parseAssetHeader(aliasText, current);
     }
-    if (current !== '') {
-      await asset.update(this.buildAssetLocator(aliasText), this.buildAssetUpdateAttrs(value));
-    } else {
-      await asset.add(this.buildAssetAddAttrs(aliasText, value));
+    try {
+      if (current !== '') {
+        await asset.update(this.buildAssetLocator(aliasText), this.buildAssetUpdateAttrs(value));
+      } else {
+        await asset.add(this.buildAssetAddAttrs(aliasText, value));
+      }
+    } catch (error) {
+      throw error as Error;
     }
     const verified: string = await this.loadPhysicalAsset(aliasText);
     if (verified !== value) {
@@ -2126,10 +2192,14 @@ export class AuthService {
       gen = '0';
     }
     if (!chunked) {
-      if (currentRaw === '') {
-        await asset.add(this.buildAssetAddAttrs(aliasText, nextValue));
-      } else {
-        await asset.update(this.buildAssetLocator(aliasText), this.buildAssetUpdateAttrs(nextValue));
+      try {
+        if (currentRaw === '') {
+          await asset.add(this.buildAssetAddAttrs(aliasText, nextValue));
+        } else {
+          await asset.update(this.buildAssetLocator(aliasText), this.buildAssetUpdateAttrs(nextValue));
+        }
+      } catch (error) {
+        throw error as Error;
       }
       const verified: string = await this.loadAsset(aliasText);
       if (verified !== nextValue) {
@@ -2590,8 +2660,21 @@ export class AuthService {
   }
 
   private async generateState(): Promise<string> {
-    const random: cryptoFramework.Random = cryptoFramework.createRandom();
-    const blob: cryptoFramework.DataBlob = random.generateRandomSync(16);
+    if (!canIUse('SystemCapability.Security.CryptoFramework.Rand')) {
+      throw new Error('当前设备不支持安全随机数，已停止登录。');
+    }
+    let blob: cryptoFramework.DataBlob;
+    try {
+      // @SuppressWarnings syscap
+      const random: cryptoFramework.Random = cryptoFramework.createRandom();
+      // @SuppressWarnings syscap
+      blob = random.generateRandomSync(16);
+    } catch (error) {
+      throw error as Error;
+    }
+    if (blob.data.length !== 16) {
+      throw new Error('安全随机数长度无效，已停止登录。');
+    }
     let out: string = '';
     for (let i = 0; i < blob.data.length; i++) {
       const hex: string = blob.data[i].toString(16);
@@ -2601,6 +2684,10 @@ export class AuthService {
   }
 
   private authorizeUrl(state: string): string {
+    if (this.clientId.startsWith('deveco.')) {
+      return 'https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=17840&appid=' +
+        this.clientId.substring('deveco.'.length) + '&code=' + state;
+    }
     let url: string = `${OAUTH_AUTHORIZE_URL}?response_type=code&client_id=${encodeForm(this.clientId)}` +
       `&redirect_uri=${encodeForm(this.redirectUri)}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline`;
     if (state !== '') {
@@ -2624,6 +2711,11 @@ export class AuthService {
     if (!this.isConfigured()) {
       throw new Error('请先填写并保存 client_id 与回调地址。');
     }
+    const ide: boolean = this.clientId.startsWith('deveco.');
+    if (ide && (!/^deveco[.][0-9]{1,64}$/.test(this.clientId) ||
+      this.redirectUri !== DEFAULT_REDIRECT_URI || this.clientSecret !== '')) {
+      throw new Error('开发工具登录配置无效，请检查客户端标识和本地回调。');
+    }
     const loopback: LoopbackCallback | null = parseLoopback(this.redirectUri);
     if (loopback === null) {
       await this.openBrowser(this.authorizeUrl(''));
@@ -2632,7 +2724,7 @@ export class AuthService {
     }
     const state: string = await this.generateState();
     if (generation !== this.loginGeneration) { throw new Error('登录已取消。'); }
-    this.transport.oauthStart(loopback.port, loopback.path, state);
+    this.transport.oauthStart(loopback.port, loopback.path, ide ? 'ide:' + state : state);
     try {
       await this.openBrowser(this.authorizeUrl(state));
     } catch (err) {
@@ -2662,7 +2754,7 @@ export class AuthService {
       const code: string = raw.substring(3);
       this.transport.oauthStop();
       try {
-        await this.submitCode(code);
+        await this.commitLoginCode(code);
         return { kind: 'success', message: '' };
       } catch (err) {
         return { kind: 'error', message: (err as Error).message };
@@ -2676,6 +2768,39 @@ export class AuthService {
   }
 
   async submitCode(code: string): Promise<void> {
+    if (this.clientId.startsWith('deveco.')) {
+      throw new Error('请在系统浏览器完成登录。');
+    }
+    await this.commitLoginCode(code);
+  }
+
+  private async ideRequest(input: IdeInput): Promise<string> {
+    for (let step = 0; step < 4; step++) {
+      const raw: string = await this.transport.ideStep(JSON.stringify(input));
+      const plan: IdePlan = JSON.parse(raw) as IdePlan;
+      if (plan.value !== undefined) {
+        return plan.value;
+      }
+      let result: HttpResult;
+      try {
+        result = await requestText(plan.url, plan.body === undefined ? http.RequestMethod.GET :
+          http.RequestMethod.POST, plan.headers, plan.body);
+      } catch (err) {
+        throw new Error('无法连接华为开发工具服务，请检查网络。');
+      }
+      if (result.status === 401) {
+        throw new Error('请重新登录华为账号。');
+      }
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error('华为开发工具请求失败，请检查账号和接口授权。');
+      }
+      input.next = plan.next;
+      input.reply = result.text;
+    }
+    throw new Error('开发工具请求未完成。');
+  }
+
+  private async commitLoginCode(code: string): Promise<void> {
     const generation: number = this.loginGeneration;
     const clean: string = code.trim();
     if (clean === '') {
@@ -2687,29 +2812,34 @@ export class AuthService {
     if (!this.isConfigured()) {
       throw new Error('请先填写并保存 client_id 与回调地址。');
     }
-    let body: string = `grant_type=authorization_code&code=${encodeForm(clean)}` +
-      `&client_id=${encodeForm(this.clientId)}&redirect_uri=${encodeForm(this.redirectUri)}`;
-    if (this.clientSecret !== '') {
-      body += `&client_secret=${encodeForm(this.clientSecret)}`;
-    }
-    const header: HttpHeader = {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json'
-    };
-    let result: HttpResult;
-    try {
-      result = await requestText(OAUTH_TOKEN_URL, http.RequestMethod.POST, header, body);
-    } catch (err) {
-      throw new Error(`无法连接华为登录服务：${(err as Error).message}`);
-    }
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(`登录换取令牌失败：${agcErrorMessage(result.status, result.text)}`);
-    }
     let parsed: TokenResponse;
-    try {
-      parsed = JSON.parse(result.text) as TokenResponse;
-    } catch (err) {
-      throw new Error('登录响应解析失败，请稍后重试。');
+    if (this.clientId.startsWith('deveco.')) {
+      const input: IdeInput = { client: this.clientId, path: 'login', code: clean };
+      parsed = JSON.parse(await this.ideRequest(input)) as TokenResponse;
+    } else {
+      let body: string = `grant_type=authorization_code&code=${encodeForm(clean)}` +
+        `&client_id=${encodeForm(this.clientId)}&redirect_uri=${encodeForm(this.redirectUri)}`;
+      if (this.clientSecret !== '') {
+        body += `&client_secret=${encodeForm(this.clientSecret)}`;
+      }
+      const header: HttpHeader = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      };
+      let result: HttpResult;
+      try {
+        result = await requestText(OAUTH_TOKEN_URL, http.RequestMethod.POST, header, body);
+      } catch (err) {
+        throw new Error(`无法连接华为登录服务：${(err as Error).message}`);
+      }
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error(`登录换取令牌失败：${agcErrorMessage(result.status, result.text)}`);
+      }
+      try {
+        parsed = JSON.parse(result.text) as TokenResponse;
+      } catch (err) {
+        throw new Error('登录响应解析失败，请稍后重试。');
+      }
     }
     const access: string = parsed.access_token !== undefined ? parsed.access_token : '';
     if (access === '') {
@@ -2759,6 +2889,9 @@ export class AuthService {
       throw new Error('尚未登录华为账号，请先在设置中登录或导入 Service Account。');
     }
     const current: TokenData = this.token;
+    if (!this.sessionMatches(current)) {
+      throw new Error('登录配置已变化，请重新登录。');
+    }
     if (!base.token.present) {
       // 持久绑定已不含令牌时绝不使用遗留内存快照；清理后可重新登录，或由 refreshLoginState 重载已提交令牌。
       this.invalidateStaleTokenSnapshot(current);
@@ -2773,29 +2906,34 @@ export class AuthService {
       }
       throw new Error('登录已过期，请重新登录华为账号。');
     }
-    let body: string = `grant_type=refresh_token&client_id=${encodeForm(this.clientId)}` +
-      `&refresh_token=${encodeForm(current.refreshToken)}`;
-    if (this.clientSecret !== '') {
-      body += `&client_secret=${encodeForm(this.clientSecret)}`;
-    }
-    const header: HttpHeader = {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'application/json'
-    };
-    let result: HttpResult;
-    try {
-      result = await requestText(OAUTH_TOKEN_URL, http.RequestMethod.POST, header, body);
-    } catch (err) {
-      throw new Error(`登录续期失败：无法连接华为登录服务（${(err as Error).message}），请检查网络后重试。`);
-    }
-    if (result.status < 200 || result.status >= 300) {
-      throw new Error(`登录续期失败，请重新登录华为账号：${agcErrorMessage(result.status, result.text)}`);
-    }
     let parsed: TokenResponse;
-    try {
-      parsed = JSON.parse(result.text) as TokenResponse;
-    } catch (err) {
-      throw new Error('登录续期响应解析失败，请重新登录华为账号。');
+    if (this.clientId.startsWith('deveco.')) {
+      const input: IdeInput = { client: this.clientId, path: 'refresh', ticket: current.refreshToken };
+      parsed = JSON.parse(await this.ideRequest(input)) as TokenResponse;
+    } else {
+      let body: string = `grant_type=refresh_token&client_id=${encodeForm(this.clientId)}` +
+        `&refresh_token=${encodeForm(current.refreshToken)}`;
+      if (this.clientSecret !== '') {
+        body += `&client_secret=${encodeForm(this.clientSecret)}`;
+      }
+      const header: HttpHeader = {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      };
+      let result: HttpResult;
+      try {
+        result = await requestText(OAUTH_TOKEN_URL, http.RequestMethod.POST, header, body);
+      } catch (err) {
+        throw new Error(`登录续期失败：无法连接华为登录服务（${(err as Error).message}），请检查网络后重试。`);
+      }
+      if (result.status < 200 || result.status >= 300) {
+        throw new Error(`登录续期失败，请重新登录华为账号：${agcErrorMessage(result.status, result.text)}`);
+      }
+      try {
+        parsed = JSON.parse(result.text) as TokenResponse;
+      } catch (err) {
+        throw new Error('登录续期响应解析失败，请重新登录华为账号。');
+      }
     }
     const access: string = parsed.access_token !== undefined ? parsed.access_token : '';
     if (access === '') {
@@ -3151,7 +3289,7 @@ export class AuthService {
   /** 调用官方 AGC Connect API（统一支持 Service Account 与 OAuth），返回原始 JSON 文本。 */
   async agcSend(method: http.RequestMethod, path: string, body?: string): Promise<string> {
     const baseHeader: HttpHeader = await this.authHeader();
-    if (baseHeader.oauth2Token !== undefined && (path.startsWith('/publish/') || path.startsWith('/cds/'))) {
+    if (baseHeader.oauth2Token !== undefined && (path.startsWith('/publish/') || path.startsWith('/cds/') || path === 'object')) {
       if (this.teamOwner === '' || this.principalId() !== this.teamOwner || this.teamId === '') {
         throw new Error('华为账号授权已变化，请重新确认安装。');
       }
@@ -3160,6 +3298,16 @@ export class AuthService {
       } else {
         baseHeader.teamId = this.teamId;
       }
+    }
+    if (baseHeader.oauth2Token !== undefined && this.clientId.startsWith('deveco.')) {
+      if (this.token === null || this.token.accessToken !== baseHeader.oauth2Token || !this.sessionMatches(this.token)) {
+        throw new Error('请重新登录华为账号。');
+      }
+      const input: IdeInput = {
+        client: this.clientId, path: path, body: body, ticket: this.token.refreshToken,
+        access: this.token.accessToken, team: this.teamId
+      };
+      return await this.ideRequest(input);
     }
     let result: HttpResult;
     try {
@@ -3208,6 +3356,15 @@ export class AuthService {
     if (record !== null) {
       await this.assertBindingConsistent(record);
     }
+    if (url.startsWith('ide-object:')) {
+      if (!this.clientId.startsWith('deveco.') || this.authMode !== AUTH_MODE_OAUTH) {
+        throw new Error('登录配置已变化。');
+      }
+      const obj: IdeObject = { object: url.substring('ide-object:'.length) };
+      const raw: string = await this.agcSend(http.RequestMethod.POST, 'object', JSON.stringify(obj));
+      const resolved: IdeDownload = JSON.parse(raw) as IdeDownload;
+      url = resolved.url;
+    }
     if (url.trim() === '') {
       throw new Error(`AGC 未返回${label}下载地址。`);
     }
@@ -3215,6 +3372,7 @@ export class AuthService {
     try {
       const options: http.HttpRequestOptions = {
         method: http.RequestMethod.GET,
+        maxRedirects: 0,
         expectDataType: http.HttpDataType.ARRAY_BUFFER,
         connectTimeout: 30000,
         readTimeout: 30000,
@@ -3237,7 +3395,7 @@ export class AuthService {
       if (err instanceof Error && err.message.startsWith('下载')) {
         throw err;
       }
-      throw new Error(`下载${label}失败：${(err as Error).message}`);
+      throw new Error(`下载${label}失败，请检查网络。`);
     } finally {
       request.destroy();
     }

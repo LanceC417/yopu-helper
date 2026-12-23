@@ -8,9 +8,9 @@ import SigningFlow from '../components/SigningFlow.vue';
 
 const stats = [
   { value: '4', unit: '种', label: '宿主形态', note: '电脑或手机，都能作为安装起点', wide: false },
-  { value: '4', unit: '步', label: '走完向导', note: '连接 → 签名 → 选包 → 安装', wide: false },
+  { value: '4', unit: '步', label: '走完向导', note: '登录 → 连接 → 选包 → 安装', wide: false },
   { value: 'v1–v3', unit: '', label: 'HAP 签名能力', note: '移动端内置纯 Rust 签名核心', wide: true },
-  { value: '0', unit: '个', label: '内置凭证', note: '不共享维护者的 client_id 与私钥', wide: false },
+  { value: '0', unit: '个', label: '内置凭证', note: '不分发个人密钥和证书', wide: false },
 ];
 
 const hosts = [
@@ -22,8 +22,8 @@ const hosts = [
     tone: 'ready',
     status: '已在本机运行',
     build: 'Tauri 2 + Vue 3 + Rust',
-    hdc: '调用本机 hdc，可手动指定路径',
-    sign: '调用官方 hap-sign-tool',
+    hdc: '默认内置 hdc',
+    sign: '在线签名使用内置 Rust 核心',
     artifact: '.dmg',
     note: '可构建并已在本机运行，首个 dmg 已通过校验。',
   },
@@ -35,8 +35,8 @@ const hosts = [
     tone: 'pending',
     status: '可构建 · 待运行时验证',
     build: 'Tauri 2 + Vue 3 + Rust',
-    hdc: '调用本机 hdc，可手动指定路径',
-    sign: '调用官方 hap-sign-tool',
+    hdc: '默认内置 hdc',
+    sign: '在线签名使用内置 Rust 核心',
     artifact: '.msi / .exe',
     note: '需要 WebView2；运行时与完整流程仍待真机或实机验证。',
   },
@@ -73,13 +73,13 @@ const statusGroups = [
     id: 'done',
     tone: 'done',
     title: '已经落地',
-    note: '代码与构建已就绪',
+    note: '客户端开发进度',
     items: [
       '四端统一流程、界面、设置页与续期提醒',
-      '桌面端 hdc 调用与 hap-sign-tool 签名封装',
+      '桌面端内置设备连接与在线签名核心',
       '移动端内置 Rust hdc 与 HAP v1 / v2 / v3 签名核心',
-      '移动端签名产物通过官方 hap-sign-tool verify-app 校验',
-      'macOS 本机运行与 .dmg 打包验证',
+      '已用本机 SDK 生成的调试包验证原签名的设备匹配判断',
+      'macOS 本机构建、Android 和鸿蒙调试包构建',
     ],
   },
   {
@@ -88,7 +88,7 @@ const statusGroups = [
     title: '仍待真机验证',
     note: '不把未验证说成已稳定',
     items: [
-      '真实华为账号的 OAuth / Service Account 登录与 AGC 字段',
+      '个人华为账号登录、应用查询和调试签发权限',
       'Windows 10+ 桌面端的运行时与完整安装流程',
       'Android 16 设备上的运行时加载与端到端安装',
       '第二台目标鸿蒙设备上的完整授权与安装链路',
@@ -111,19 +111,19 @@ const statusGroups = [
 const faqs = [
   {
     q: '有谱助手是华为官方工具吗？',
-    a: '不是。它是独立维护的开发中项目，与华为公司无关，也不是应用市场替代品。工具只通过官方 Connect API 与开源 hdc / hap-sign-tool 完成调试签名和安装，不提供绕过签名校验或盗版分发能力。',
+    a: '不是。它是独立维护的开发中项目，与华为公司无关，也不是应用市场替代品。工具使用华为登录和调试签发服务，在本机完成签名，不提供绕过签名校验或盗版分发能力。',
   },
   {
-    q: '为什么不内置 OAuth client_id 或私钥？',
-    a: '华为要求每个应用使用自己的凭据；共享维护者凭证既不安全，也可能违反平台条款。所有 client_id、client_secret、Service Account 私钥与证书都由你自行配置，只保存在本机的系统安全存储中。',
+    q: '使用助手需要自己申请开发者密钥吗？',
+    a: '目标是让用户通过个人华为账号授权，无需手动配置开发者密钥。开发工具登录与调试签发方式仍待平台确认和真机验证；授权信息保存在本机。',
   },
   {
     q: '一定要安装 DevEco Studio 吗？',
-    a: '移动端不需要：Android 与 HarmonyOS 宿主已内置原生 hdc 与纯 Rust 签名核心。桌面端运行签名安装时仍需本机可用的 hdc 与 hap-sign-tool（DevEco Studio 自带）；如果不在标准路径，可以在设置中手动指定 hdc 路径或恢复自动探测。',
+    a: '四端默认内置设备连接与在线签名工具。桌面端使用已有的本地签名材料时仍需外部签名工具。',
   },
   {
     q: '调试签名能用多久？',
-    a: '官方调试证书对未实名开发者有效期为 14 天，完成实名认证后为 1 年，且不能续期，只能重新申请。Profile 的到期时间以 AGC 返回的 expireTime 或 Profile 文件内有效期为准；接口未返回时按 14 天保守估计。到期前 7 天（实名账号）或 3 天（未实名、导入材料、无可靠实名来源标“未知”）开始提醒。',
+    a: '以实际证书与调试授权文件的有效期为准。可续签的安装记录会显示到期时间，导入的材料需要自行更新。',
   },
   {
     q: '手机能给自己安装应用吗？',
@@ -131,7 +131,7 @@ const faqs = [
   },
   {
     q: '移动端签名有什么限制？',
-    a: '移动端内置签名核心仅支持 P-256 / ECDSA，不支持 ZIP64 与 pluginId 相关字段。遇到这类 HAP 时，请改用桌面端调用官方 hap-sign-tool。移动端签名产物已通过官方 hap-sign-tool verify-app 校验。',
+    a: '移动端内置签名核心支持 P-256 / ECDSA，暂不支持 ZIP64 与带 pluginId 相关字段的 HAP。Android 端重新签名的单包上限为 100 MiB。',
   },
   {
     q: '现在可以下载了吗？',
@@ -164,7 +164,7 @@ function toggleFaq(index) {
             鸿蒙。
           </h1>
           <p class="hero__lead">
-            有谱助手把连接设备、申请调试签名、签名安装收进四步向导。不必每次都打开电脑——手机本身也能当宿主。桌面端复用本机的 hdc 与 hap-sign-tool，移动端两者都内置。
+            在电脑或手机上登录华为账号，连接设备，选择 HAP，确认安装。当前仍在开发，华为登录与线上签发待真机验证。
           </p>
           <div class="hero__actions">
             <a class="btn btn--primary" href="#download">
@@ -230,7 +230,7 @@ function toggleFaq(index) {
         <div class="section-head">
           <h2 class="section-title">四步，<br />从连接到装好。</h2>
           <p class="section-lead">
-            不必先配一整套开发环境。让目标设备打开开发者模式与无线调试，剩下的交给向导：发现设备、准备签名、选择 HAP、签名安装。
+            首次使用需要登录华为账号，并在目标设备允许调试。下面的演示展示了登录、连接、选包和安装四步。
           </p>
         </div>
         <WizardDemo />
@@ -345,7 +345,7 @@ function toggleFaq(index) {
         </div>
 
         <p class="hosts-foot">
-          移动端内置 hdc 与签名核心，不依赖外部工具或 JRE；桌面端运行签名安装时，需要本机可用的 hdc 与 hap-sign-tool（DevEco Studio 自带）。
+          四端默认内置 hdc 和在线签名工具。桌面端导入旧签名材料时仍依赖外部工具。
         </p>
       </div>
     </section>

@@ -23,6 +23,7 @@ export interface AppStrings {
   oauthRedirectPlaceholder: string;
   saveConfig: string;
   configSaved: string;
+  ideLoginNotice: string;
   signInHuawei: string;
   signingInWaiting: string;
   cancel: string;
@@ -30,6 +31,9 @@ export interface AppStrings {
   manualCodePlaceholder: string;
   confirmLogin: string;
   manualCodeHint: string;
+  developerOptions: string;
+  signOutHint: string;
+  signOutToConfigure: string;
   signOut: string;
   loginDone: string;
   logoutDone: string;
@@ -95,6 +99,7 @@ export interface AppStrings {
   languageEn: string;
   accountSection: string;
   about: string;
+  projectSupport: string;
   githubLabel: string;
   githubHint: string;
   donateLabel: string;
@@ -185,7 +190,7 @@ const ZH: AppStrings = {
   accountStatusLoggedIn: '已登录华为账号',
   accountStatusLoggedOut: '未登录华为账号',
   homeHuaweiId: '华为账号',
-  homeHuaweiSetupHint: '此版本尚未配置华为登录。可在设置中配置已获授权的客户端，或使用已有签名材料。',
+  homeHuaweiSetupHint: '此版本暂未开通华为登录，暂时无法安装应用。',
   homeHuaweiGoSetup: '去配置',
   accountSetupHint: '仅开发者需要配置已获授权的华为登录客户端。',
   oauthClientIdLabel: 'client_id',
@@ -194,13 +199,17 @@ const ZH: AppStrings = {
   oauthRedirectPlaceholder: 'http://127.0.0.1:17840/callback',
   saveConfig: '保存配置',
   configSaved: '配置已保存',
+  ideLoginNotice: '华为授权页可能显示 DevEco Studio。登录后，有谱助手会在本机保存授权，用于申请和续签调试签名。',
   signInHuawei: '使用华为账号登录',
-  signingInWaiting: '已打开浏览器，请完成华为账号授权…',
+  signingInWaiting: '请在浏览器中确认授权，完成后返回有谱助手。',
   cancel: '取消',
   manualCodeLabel: '授权码',
   manualCodePlaceholder: '粘贴浏览器回调中的 code',
   confirmLogin: '确认登录',
   manualCodeHint: '当前回调地址不是本机回环地址，请手动粘贴浏览器回调中的授权码。',
+  developerOptions: '开发者选项',
+  signOutHint: '退出华为账号后，安装和续签需要重新登录。',
+  signOutToConfigure: '如需更改登录配置，请先在设置中退出华为账号。',
   signOut: '退出登录',
   loginDone: '登录成功',
   logoutDone: '已退出登录',
@@ -227,7 +236,7 @@ const ZH: AppStrings = {
   oauthClearSecret: '清除密钥',
   saveAppId: '保存 App ID',
   importSigningTitle: '导入签名材料（降级路径）',
-  importSigningHint: '导入 DevEco Studio 生成的 p12 与 p7b Profile，可在不登录华为账号的情况下离线签名 HAP。',
+  importSigningHint: '登录华为账号后，可使用从 DevEco Studio 导入的 p12 和 p7b 在本机签名。',
   importSigningStatus: '已导入签名材料，Profile 有效期至 {0}',
   importSigningPickP12: '选择 .p12 文件',
   importSigningPickP7b: '选择 .p7b Profile',
@@ -264,8 +273,9 @@ const ZH: AppStrings = {
   languageSystem: '跟随系统',
   languageZh: '简体中文',
   languageEn: 'English',
-  accountSection: '账号与内置 hdc',
+  accountSection: '账号',
   about: '关于',
+  projectSupport: '项目与支持',
   githubLabel: 'GitHub 仓库',
   githubHint: '源码、问题反馈与版本发布',
   donateLabel: '捐赠支持',
@@ -294,7 +304,7 @@ const ZH: AppStrings = {
   installTitle: '安装',
   installHintConnect: '请连接要安装到的设备。',
   installHintPick: '请选择安装包。',
-  installHintReady: '将 {0} 签名后安装到 {1}。',
+  installHintReady: '将 {0} 安装到 {1}。',
   installStart: '开始安装',
   signAndInstall: '确认安装',
   directInstall: '直接安装已签名 HAP',
@@ -323,7 +333,7 @@ const ZH: AppStrings = {
   logProfileCached: '复用已有调试 Profile',
   logSigning: '正在签名 {0}…',
   logSigned: '签名完成',
-  targetStaleHint: '输入地址已更改，请重新连接后再安装。',
+  targetStaleHint: '设备已断开或发生变化，请重新连接。',
   oauthAppIdHint: 'OAuth 模式同样需要 AGC App ID，请先保存后再登录申请。',
   legacyRebindTitle: '确认旧账号的应用归属',
   legacyRebindDescription: '安全存储中的 Service Account 与旧版偏好记录的主体不一致，该旧账号的 App ID 归属尚未确认。请核对实际凭据主体，并输入它在 AGC 使用的应用 App ID。',
@@ -356,7 +366,7 @@ const EN: AppStrings = {
   accountStatusLoggedIn: 'Signed in to Huawei',
   accountStatusLoggedOut: 'Not signed in',
   homeHuaweiId: 'Huawei ID',
-  homeHuaweiSetupHint: 'Huawei sign-in is not configured. Set up an approved client or use existing signing materials in Settings.',
+  homeHuaweiSetupHint: 'Huawei sign-in is unavailable in this build. Installation requires sign-in.',
   homeHuaweiGoSetup: 'Go to setup',
   accountSetupHint: 'For developers with an approved Huawei sign-in client.',
   oauthClientIdLabel: 'client_id',
@@ -365,13 +375,17 @@ const EN: AppStrings = {
   oauthRedirectPlaceholder: 'http://127.0.0.1:17840/callback',
   saveConfig: 'Save settings',
   configSaved: 'Settings saved',
+  ideLoginNotice: 'Huawei may show DevEco Studio. Yopu Helper stores this session on this device to request and renew debug signatures.',
   signInHuawei: 'Sign in with Huawei',
-  signingInWaiting: 'Browser opened. Complete Huawei sign-in…',
+  signingInWaiting: 'Confirm in your browser, then return to Yopu Helper.',
   cancel: 'Cancel',
   manualCodeLabel: 'Authorization code',
   manualCodePlaceholder: 'Paste the code from the callback URL',
   confirmLogin: 'Confirm sign-in',
   manualCodeHint: 'The redirect URI is not loopback. Paste the authorization code from the browser manually.',
+  developerOptions: 'Developer options',
+  signOutHint: 'You’ll need to sign in again to install or renew apps.',
+  signOutToConfigure: 'Sign out in Settings before changing the sign-in configuration.',
   signOut: 'Sign out',
   loginDone: 'Signed in',
   logoutDone: 'Signed out',
@@ -398,7 +412,7 @@ const EN: AppStrings = {
   oauthClearSecret: 'Clear secret',
   saveAppId: 'Save app ID',
   importSigningTitle: 'Import signing materials (fallback)',
-  importSigningHint: 'Import a p12 and p7b Profile generated by DevEco Studio to sign HAPs offline without signing in to Huawei.',
+  importSigningHint: 'Sign in with Huawei to use your imported DevEco Studio p12 and p7b files for local signing.',
   importSigningStatus: 'Signing materials imported. Profile valid until {0}',
   importSigningPickP12: 'Choose .p12 file',
   importSigningPickP7b: 'Choose .p7b Profile',
@@ -435,8 +449,9 @@ const EN: AppStrings = {
   languageSystem: 'System',
   languageZh: '简体中文',
   languageEn: 'English',
-  accountSection: 'Account & built-in hdc',
+  accountSection: 'Account',
   about: 'About',
+  projectSupport: 'Project & support',
   githubLabel: 'GitHub repository',
   githubHint: 'Source, issues, and releases',
   donateLabel: 'Donate',
@@ -494,7 +509,7 @@ const EN: AppStrings = {
   logProfileCached: 'Reusing existing debug Profile',
   logSigning: 'Signing {0}…',
   logSigned: 'Signing complete',
-  targetStaleHint: 'Address changed. Reconnect before installing.',
+  targetStaleHint: 'The device changed or disconnected. Reconnect to continue.',
   oauthAppIdHint: 'OAuth mode also requires the AGC App ID. Save it before signing in.',
   legacyRebindTitle: 'Confirm legacy account app ownership',
   legacyRebindDescription: 'The Service Account in secure storage does not match the subject in the legacy preference record, so this legacy account\'s App ID ownership is unconfirmed. Check the actual credential subject and enter the AGC App ID it uses.',

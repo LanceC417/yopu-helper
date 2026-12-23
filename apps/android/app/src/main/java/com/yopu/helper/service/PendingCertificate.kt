@@ -91,8 +91,15 @@ internal class PendingCertificate(private val base: File) {
         // CREATE_NEW makes simultaneous processes fail closed. Empty/partial marker
         // after power loss still blocks: never treat malformed evidence as absence.
         check(marker.createNewFile()) { "证书申请结果待核对，已阻止重复发证。" }
-        FileOutputStream(marker).use { it.write(data.toByteArray());it.fd.sync() }
-        syncDirectory(base)
+        try {
+            FileOutputStream(marker).use { it.write(data.toByteArray()); it.fd.sync() }
+            syncDirectory(base)
+        } catch (failure: Exception) {
+            // This invocation created the marker and has not returned to the POST caller.
+            // Never remove an existing or ambiguous claim from a previous invocation.
+            if (marker.delete()) evidence.deleteRecursively()
+            throw failure
+        }
         return "yhelper_$id"
     }
 

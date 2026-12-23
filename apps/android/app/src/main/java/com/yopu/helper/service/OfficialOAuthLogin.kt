@@ -8,11 +8,21 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** Only the configured AGC OAuth identity is used. No IDE identity or temp-token exchange. */
+/** IDE logins require a registered local callback and an explicitly configured IDE ID. */
 internal class OAuthClientConfig(val clientId: String, val redirectUri: String, val clientSecret: String) {
     override fun toString() = "OAuthClientConfig([redacted])"
+    fun ideLoginUrl(state: String): String {
+        val id = clientId.removePrefix("deveco.")
+        return "https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=17840&appid=$id&code=$state"
+    }
+
     fun callback(): URI {
-        check(clientId.matches(Regex("[A-Za-z0-9_.-]{1,256}"))) { "此版本尚未配置获批的华为 OAuth 客户端身份，请使用已有签名材料。" }
+        check(clientId.matches(Regex("[A-Za-z0-9_.-]{1,256}"))) { "此版本尚未配置获批的华为 OAuth 客户端身份，请使用已获授权的版本。" }
+        if (clientId.startsWith("deveco.")) {
+            check(clientId.matches(Regex("deveco[.][0-9]{1,64}")) && redirectUri == DEFAULT_REDIRECT_URI && clientSecret.isEmpty()) {
+                "开发工具登录配置无效，请检查客户端标识和本地回调。"
+            }
+        }
         val uri = runCatching { URI(redirectUri) }.getOrNull()
         check(uri != null && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
             !uri.host.isNullOrBlank() && !uri.rawPath.isNullOrEmpty() && uri.rawPath.length <= 256 &&
@@ -52,7 +62,7 @@ internal class OfficialOAuthLogin(
         val session = Session(config, state, elapsedMillis() + timeoutMillis, callback.scheme == "http")
         active = session
         try {
-            if (session.automatic) backend.startCallback(callback.port, callback.rawPath, state)
+            if (session.automatic) backend.startCallback(callback.port, callback.rawPath, if (config.clientId.startsWith("deveco.")) "ide:$state" else state)
             backend.openAuthorization(config, state)
         } catch (_: Exception) {
             active = null

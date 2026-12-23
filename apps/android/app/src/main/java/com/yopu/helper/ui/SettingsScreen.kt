@@ -135,12 +135,17 @@ fun SettingsScreen(
     appVersion: String,
     onThemeModeChange: (String) -> Unit,
     onLocaleChange: (String) -> Unit,
+    onSignOut: () -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var loggedIn by remember { mutableStateOf(auth.isLoggedIn()) }
+    var showDeveloperOptions by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf(false) }
+    val zh = strings.settings == "设置"
+    val developerTitle = if (zh) "开发者选项" else "Developer options"
+    var loggedIn by remember { mutableStateOf(auth.hasHuaweiSession()) }
     var authMode by remember { mutableStateOf(auth.getAuthMode()) }
     var clientId by remember { mutableStateOf(auth.getClientId()) }
     var redirectUri by remember { mutableStateOf(auth.getRedirectUri()) }
@@ -207,7 +212,7 @@ fun SettingsScreen(
     }
 
     fun refreshAccountState() {
-        loggedIn = auth.isLoggedIn()
+        loggedIn = auth.hasHuaweiSession()
         authMode = auth.getAuthMode()
         hasClientSecret = auth.hasClientSecret()
         saConfigured = auth.isServiceAccountConfigured()
@@ -302,6 +307,52 @@ fun SettingsScreen(
 
     val renewal = signing.renewalStatus()
 
+    fun startSignIn() {
+        if (accountBusy || importBusy || waitingLogin || loginMode.isNotEmpty() || loggedIn) return
+        accountBusy = true
+        accountError = ""
+        accountMessage = ""
+        try {
+            if (authMode == AUTH_MODE_SERVICE_ACCOUNT) {
+                auth.setAuthMode("oauth")
+                refreshAccountState()
+            }
+            loginMode = auth.beginLogin()
+            manualCode = ""
+            waitingLogin = loginMode == "auto"
+        } catch (e: Exception) {
+            loginMode = ""
+            waitingLogin = false
+            accountError = e.message ?: strings.configMissing
+        } finally {
+            accountBusy = false
+        }
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text(strings.signOut) },
+            text = { Text(if (zh) "退出华为账号后，安装和续签需要重新登录。"
+                else "Sign in again to install or renew apps after signing out.") },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(strings.cancel) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    try {
+                        auth.logout()
+                        onSignOut()
+                        refreshAccountState()
+                        accountMessage = ""
+                        accountError = ""
+                    } catch (e: Exception) {
+                        accountError = e.message ?: strings.signInstallFailed
+                    }
+                }) { Text(strings.signOut, color = MaterialTheme.colorScheme.error) }
+            },
+        )
+    }
+
     val pending = pendingClear
     if (pending != null) {
         val title = when (pending) {
@@ -363,18 +414,23 @@ fun SettingsScreen(
         )
     }
 
+    androidx.activity.compose.BackHandler {
+        if (showDeveloperOptions) showDeveloperOptions = false else onBack()
+    }
+    val mainScroll = rememberScrollState()
+    val developerScroll = rememberScrollState()
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        strings.settingsTitle,
+                        if (showDeveloperOptions) developerTitle else strings.settingsTitle,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = 4.dp),
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { if (showDeveloperOptions) showDeveloperOptions = false else onBack() }) {
                         Icon(
                             painter = painterResource(R.drawable.ic_arrow_back),
                             contentDescription = strings.back,
@@ -394,49 +450,215 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(if (showDeveloperOptions) developerScroll else mainScroll)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            SectionCard(strings.appearance) {
-                Text(
-                    strings.theme,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ChoiceButton(strings.themeSystem, themeMode == "system", Modifier.weight(1f)) {
-                        onThemeModeChange("system")
+            if (!showDeveloperOptions) {
+                SectionCard(if (zh) "账号" else "Account") {
+                    val canLogin = !loggedIn && !accountBusy && !importBusy && loginMode.isEmpty() && auth.isConfigured()
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = canLogin, onClickLabel = strings.signInHuawei) { startSignIn() }
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(if (loggedIn) strings.accountStatusLoggedIn else strings.signInHuawei,
+                            modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                        if (loggedIn) {
+                            IconButton(onClick = { confirmSignOut = true }, enabled = !accountBusy && !importBusy) {
+                                Icon(painterResource(R.drawable.ic_logout), strings.signOut,
+                                    tint = MaterialTheme.colorScheme.error)
+                            }
+                        } else if (canLogin) {
+                            Icon(painterResource(R.drawable.ic_chevron_right), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    ChoiceButton(strings.themeLight, themeMode == "light", Modifier.weight(1f)) {
-                        onThemeModeChange("light")
+                    if (!loggedIn && auth.getClientId().startsWith("deveco.") && loginMode.isEmpty()) {
+                        Text(strings.ideLoginNotice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    ChoiceButton(strings.themeDark, themeMode == "dark", Modifier.weight(1f)) {
-                        onThemeModeChange("dark")
+                    if (waitingLogin) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                strings.signingInWaiting,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    waitingLogin = false
+                                    loginMode = ""
+                                    manualCode = ""
+                                    accountError = ""
+                                    accountMessage = ""
+                                    auth.cancelLogin()
+                                },
+                            ) {
+                                Text(strings.cancel)
+                            }
+                        }
+                    } else if (loginMode == "manual") {
+                        OutlinedButton(onClick = { auth.cancelLogin(); loginMode = ""; manualCode = "" }, enabled = !accountBusy) { Text(strings.cancel) }
+                        Text(
+                            strings.manualCodeHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = manualCode,
+                            onValueChange = { manualCode = it },
+                            label = { Text(strings.manualCodeLabel) },
+                            placeholder = { Text(strings.manualCodePlaceholder) },
+                            singleLine = true,
+                            enabled = !accountBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = {
+                                val code = manualCode.trim()
+                                if (code.isEmpty() || accountBusy) return@Button
+                                scope.launch {
+                                    accountBusy = true
+                                    accountError = ""
+                                    accountMessage = ""
+                                    try {
+                                        auth.submitCode(code)
+                                        refreshAccountState()
+                                        loginMode = ""
+                                        manualCode = ""
+                                        accountMessage = strings.loginDone
+                                    } catch (e: Exception) {
+                                        accountError = e.message ?: strings.signInstallFailed
+                                    } finally {
+                                        accountBusy = false
+                                    }
+                                }
+                            },
+                            enabled = !accountBusy && manualCode.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(strings.confirmLogin)
+                        }
+                    }
+                    if (accountError.isNotEmpty()) Text(accountError, color = MaterialTheme.colorScheme.error)
+                }
+
+                SectionCard(strings.appearance) {
+                    Text(
+                        strings.theme,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChoiceButton(strings.themeSystem, themeMode == "system", Modifier.weight(1f)) {
+                            onThemeModeChange("system")
+                        }
+                        ChoiceButton(strings.themeLight, themeMode == "light", Modifier.weight(1f)) {
+                            onThemeModeChange("light")
+                        }
+                        ChoiceButton(strings.themeDark, themeMode == "dark", Modifier.weight(1f)) {
+                            onThemeModeChange("dark")
+                        }
+                    }
+                    HorizontalDivider()
+                    Text(
+                        strings.language,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChoiceButton(strings.languageSystem, localeMode == "system", Modifier.weight(1f)) {
+                            onLocaleChange("system")
+                        }
+                        ChoiceButton(strings.languageZh, localeMode == "zh", Modifier.weight(1f)) {
+                            onLocaleChange("zh")
+                        }
+                        ChoiceButton(strings.languageEn, localeMode == "en", Modifier.weight(1f)) {
+                            onLocaleChange("en")
+                        }
                     }
                 }
-            }
 
-            SectionCard(strings.language) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ChoiceButton(strings.languageSystem, localeMode == "system", Modifier.weight(1f)) {
-                        onLocaleChange("system")
+                SectionCard(strings.about) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(56.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                strings.appName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                strings.appSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
-                    ChoiceButton(strings.languageZh, localeMode == "zh", Modifier.weight(1f)) {
-                        onLocaleChange("zh")
+                    HorizontalDivider()
+                    InfoRow(strings.version, "v$appVersion · Dev")
+                    InfoRow(strings.license, strings.licenseValue)
+                    InfoRow(strings.techStack, strings.techStackValue)
+                }
+
+                SectionCard(strings.projectSupport) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = !accountBusy && !importBusy && loginMode.isEmpty()) { showDeveloperOptions = true }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(developerTitle, modifier = Modifier.weight(1f))
+                        Icon(painterResource(R.drawable.ic_chevron_right), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    ChoiceButton(strings.languageEn, localeMode == "en", Modifier.weight(1f)) {
-                        onLocaleChange("en")
-                    }
+                    HorizontalDivider()
+                    LinkRow(
+                        label = strings.githubLabel,
+                        hint = strings.githubHint,
+                        modifier = Modifier.clickable {
+                            openExternal(context, "https://github.com/LanceC417/yopu-helper")
+                        },
+                    )
+                    HorizontalDivider()
+                    LinkRow(
+                        label = strings.donateLabel,
+                        hint = strings.donateHint,
+                        modifier = Modifier.clickable {
+                            openExternal(context, "https://github.com/sponsors/LanceC417")
+                        },
+                    )
+                    HorizontalDivider()
+                    Text(
+                        strings.aboutDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        strings.notices,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-
+            if (showDeveloperOptions) {
             SectionCard(strings.accountSection) {
                 Text(strings.accountSetupHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
@@ -610,31 +832,7 @@ fun SettingsScreen(
                     }
                 } else {
                     if (loggedIn) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    accountBusy = true
-                                    accountError = ""
-                                    accountMessage = ""
-                                    try {
-                                        auth.logout()
-                                        refreshAccountState()
-                                        waitingLogin = false
-                                        loginMode = ""
-                                        manualCode = ""
-                                        accountMessage = strings.logoutDone
-                                    } catch (e: Exception) {
-                                        accountError = e.message ?: strings.signInstallFailed
-                                    } finally {
-                                        accountBusy = false
-                                    }
-                                }
-                            },
-                            enabled = !accountBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(strings.signOut)
-                        }
+                        Text(if (zh) "如需更改登录配置，请先退出华为账号。" else "Sign out to change your login settings.")
                     } else {
                         OutlinedTextField(
                             value = clientId,
@@ -698,104 +896,8 @@ fun SettingsScreen(
                             ) {
                                 Text(strings.saveConfig, maxLines = 1)
                             }
-                            Button(
-                                onClick = {
-                                    accountBusy = true
-                                    accountError = ""
-                                    accountMessage = ""
-                                    try {
-                                        val mode = auth.beginLogin()
-                                        loginMode = mode
-                                        manualCode = ""
-                                        if (mode == "auto") {
-                                            waitingLogin = true
-                                            accountMessage = strings.signingInWaiting
-                                        } else {
-                                            waitingLogin = false
-                                            accountMessage = ""
-                                        }
-                                    } catch (e: Exception) {
-                                        waitingLogin = false
-                                        accountError = e.message ?: strings.configMissing
-                                    } finally {
-                                        accountBusy = false
-                                    }
-                                },
-                                enabled = !accountBusy && !waitingLogin && auth.isConfigured(),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(strings.signInHuawei, maxLines = 1)
-                            }
                         }
 
-                        if (waitingLogin) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    strings.signingInWaiting,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = {
-                                        waitingLogin = false
-                                        loginMode = ""
-                                        manualCode = ""
-                                        accountError = ""
-                                        accountMessage = ""
-                                        auth.cancelLogin()
-                                    },
-                                ) {
-                                    Text(strings.cancel)
-                                }
-                            }
-                        } else if (loginMode == "manual") {
-                            OutlinedButton(onClick = { auth.cancelLogin(); loginMode = ""; manualCode = "" }, enabled = !accountBusy) { Text(strings.cancel) }
-                            Text(
-                                strings.manualCodeHint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedTextField(
-                                value = manualCode,
-                                onValueChange = { manualCode = it },
-                                label = { Text(strings.manualCodeLabel) },
-                                placeholder = { Text(strings.manualCodePlaceholder) },
-                                singleLine = true,
-                                enabled = !accountBusy,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                onClick = {
-                                    val code = manualCode.trim()
-                                    if (code.isEmpty() || accountBusy) return@Button
-                                    scope.launch {
-                                        accountBusy = true
-                                        accountError = ""
-                                        accountMessage = ""
-                                        try {
-                                            auth.submitCode(code)
-                                            refreshAccountState()
-                                            loginMode = ""
-                                            manualCode = ""
-                                            accountMessage = strings.loginDone
-                                        } catch (e: Exception) {
-                                            accountError = e.message ?: strings.signInstallFailed
-                                        } finally {
-                                            accountBusy = false
-                                        }
-                                    }
-                                },
-                                enabled = !accountBusy && manualCode.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(strings.confirmLogin)
-                            }
-                        }
                     }
                 }
 
@@ -1010,60 +1112,6 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard(strings.about) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.logo),
-                        contentDescription = null,
-                        modifier = Modifier.size(56.dp),
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            strings.appName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            strings.appSubtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                HorizontalDivider()
-                InfoRow(strings.version, "v$appVersion · Dev")
-                InfoRow(strings.license, strings.licenseValue)
-                InfoRow(strings.techStack, strings.techStackValue)
-                HorizontalDivider()
-                LinkRow(
-                    label = strings.githubLabel,
-                    hint = strings.githubHint,
-                    modifier = Modifier.clickable {
-                        openExternal(context, "https://github.com/LanceC417/yopu-helper")
-                    },
-                )
-                HorizontalDivider()
-                LinkRow(
-                    label = strings.donateLabel,
-                    hint = strings.donateHint,
-                    modifier = Modifier.clickable {
-                        openExternal(context, "https://github.com/sponsors/LanceC417")
-                    },
-                )
-                HorizontalDivider()
-                Text(
-                    strings.aboutDesc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    strings.notices,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }

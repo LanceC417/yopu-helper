@@ -40,6 +40,16 @@ class OfficialOAuthLoginTest {
         for (url in listOf("http://evil.invalid/cb","http://127.0.0.1:17840/callback?fixed=1","https://u:p@callback.invalid/cb","https://callback.invalid/cb#fragment","http://127.0.0.1:80/callback")) rejected{flow.begin(config(url))}
         assertEquals(0,b.starts);assertEquals(0,b.opened)
     }
+    @Test fun ideModeRequiresAnExplicitIdentifierAndLocalCallback() {
+        val client = "deveco.99999999"
+        val link = OAuthClientConfig("deveco.987654", DEFAULT_REDIRECT_URI, "").ideLoginUrl("nonce")
+        assertEquals("port=17840&appid=987654&code=nonce", java.net.URI(link).query)
+        assertEquals(17840, OAuthClientConfig(client, DEFAULT_REDIRECT_URI, "").callback().port)
+        rejected { OAuthClientConfig(client, "https://callback.invalid/cb", "").callback() }
+        rejected { OAuthClientConfig(client, DEFAULT_REDIRECT_URI, "unexpected").callback() }
+        rejected { OAuthClientConfig("deveco.bad", DEFAULT_REDIRECT_URI, "").callback() }
+    }
+
     @Test fun automaticEntryHasFreshStateAndCommitsOnce() = runBlocking<Unit> {
         val b=Backend(); val flow=OfficialOAuthLogin(b)
         assertEquals("auto",flow.begin(config()));assertEquals(64,b.state.length)

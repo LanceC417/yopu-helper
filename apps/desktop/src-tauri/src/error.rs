@@ -34,7 +34,7 @@ pub enum AppError {
     NotLoggedIn,
 
     /// 未配置 OAuth 应用标识
-    #[error("此版本尚未配置华为登录。可在设置中使用已有签名材料。")]
+    #[error("华为登录配置不可用，请检查登录设置后重试。")]
     OauthConfigMissing,
 
     /// OAuth 失败

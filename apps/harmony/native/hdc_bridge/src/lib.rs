@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-mod oauth_callback;
+pub mod deveco;
+pub mod oauth_callback;
 pub mod p12;
 pub mod portable_verify;
 pub mod service_account;
@@ -14,7 +15,20 @@ pub mod signing;
 #[cfg(test)]
 pub(crate) mod test_materials;
 
-static COMMAND_LOCK: Mutex<()> = Mutex::new(());
+// One confirmed mobile target per host. Never derive trust from an address alone.
+#[derive(Default)]
+struct ConfirmedTarget(Option<(String, String)>);
+
+impl ConfirmedTarget {
+    fn check(&self, target: &str, udid: &str) -> Result<(), String> {
+        match &self.0 {
+            Some((endpoint, expected)) if endpoint == target && !udid.is_empty() && expected == udid => Ok(()),
+            _ => Err("目标设备已变化，请重新确认连接。".into()),
+        }
+    }
+}
+
+static COMMAND_LOCK: Mutex<ConfirmedTarget> = Mutex::new(ConfirmedTarget(None));
 const PREFERRED_PORT: u16 = 38710;
 
 /// 安装结果三态：成功 / 失败 / 未知（传输完成不等于安装成功）。
@@ -194,9 +208,10 @@ fn run_connect(root: &str, endpoint: &str) -> Result<String, String> {
     let endpoint = endpoint.trim();
     validate_endpoint(endpoint)?;
     let root = sandbox_root(root)?;
-    let _guard = COMMAND_LOCK
+    let mut guard = COMMAND_LOCK
         .lock()
         .map_err(|_| "HDC 命令锁不可用".to_string())?;
+    guard.0 = None;
     let port = start_host(&root)?;
     link_target(port, endpoint)?;
 
@@ -221,6 +236,8 @@ fn run_connect(root: &str, endpoint: &str) -> Result<String, String> {
     {
         return Err("目标设备尚未授权调试。请在目标设备上允许本机连接后重试。".into());
     }
+    let identity = linked_udid(port, endpoint)?;
+    guard.0 = Some((endpoint.to_owned(), identity));
     if trimmed.is_empty() || lower.contains("fail") {
         Ok(endpoint.to_string())
     } else {
@@ -232,11 +249,17 @@ fn run_install(root: &str, target: &str, hap_path: &str) -> Result<String, Strin
     validate_endpoint(target)?;
     let root = sandbox_root(root)?;
     let hap = sandbox_hap(&root, hap_path)?;
-    let _guard = COMMAND_LOCK
+    let guard = COMMAND_LOCK
         .lock()
         .map_err(|_| "HDC 命令锁不可用".to_string())?;
     let port = start_host(&root)?;
     link_target(port, target)?;
+    let id = linked_udid(port, target)?;
+    guard.check(target, &id)?;
+    if !signing::use_original_signature(&hap, &id)? {
+        return Err("当前安装包缺少适用于此设备的签名。".into());
+    }
+    guard.check(target, &linked_udid(port, target)?)?;
 
     let output = match target_command(
         port,
@@ -364,9 +387,10 @@ pub extern "C" fn yopu_hdc_install(
 #[no_mangle]
 pub extern "C" fn yopu_hdc_disconnect(error_buffer: *mut c_char, error_capacity: usize) -> i32 {
     let result = panic::catch_unwind(|| -> Result<usize, String> {
-        let Some(_guard) = COMMAND_LOCK.try_lock().ok() else {
+        let Some(mut guard) = COMMAND_LOCK.try_lock().ok() else {
             return Ok(0);
         };
+        guard.0 = None;
         yopu_hdc_transport::disconnect().map_err(|error| format!("断开设备失败：{error}"))
     });
     match result {
@@ -388,11 +412,28 @@ pub extern "C" fn yopu_hdc_disconnect(error_buffer: *mut c_char, error_capacity:
 fn run_udid(root: &str, target: &str) -> Result<String, String> {
     validate_endpoint(target)?;
     let root = sandbox_root(root)?;
-    let _guard = COMMAND_LOCK
+    let guard = COMMAND_LOCK
         .lock()
         .map_err(|_| "HDC 命令锁不可用".to_string())?;
     let port = start_host(&root)?;
     link_target(port, target)?;
+    let id = linked_udid(port, target)?;
+    guard.check(target, &id)?;
+    Ok(id)
+}
+
+#[test]
+fn address_reuse_does_not_confirm_a_different_device() {
+    let mut target = ConfirmedTarget::default();
+    assert!(target.check("host", "old").is_err());
+    target.0 = Some(("host".into(), "old".into()));
+    assert!(target.check("host", "old").is_ok());
+    assert!(target.check("host", "new").is_err());
+    assert!(target.check("other", "old").is_err());
+    assert!(target.check("host", "").is_err());
+}
+
+fn linked_udid(port: u16, target: &str) -> Result<String, String> {
     let output = target_command(
         port,
         &[
@@ -429,7 +470,7 @@ fn run_udid(root: &str, target: &str) -> Result<String, String> {
         if value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            && value.len() >= 8
+            && value.len() >= 8 && !value.eq_ignore_ascii_case("unauthorized")
         {
             udid = value.to_string();
             break;
@@ -561,6 +602,43 @@ pub extern "C" fn yopu_hap_bundle_name(
     let result = panic::catch_unwind(|| -> Result<String, String> {
         let path = text_arg(hap_path, "HAP 路径")?;
         signing::hap_bundle_name(&path)
+    });
+    match result {
+        Ok(Ok(value)) => match write_output(output, output_capacity, output_length, &value) {
+            Ok(()) => {
+                write_error(error_buffer, error_capacity, "");
+                0
+            }
+            Err(error) => {
+                write_error(error_buffer, error_capacity, &error);
+                1
+            }
+        },
+        Ok(Err(error)) => {
+            write_error(error_buffer, error_capacity, &error);
+            1
+        }
+        Err(_) => {
+            write_error(error_buffer, error_capacity, "解析 HAP 异常中止");
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn yopu_hap_install_route(
+    udid: *const c_char,
+    hap_path: *const c_char,
+    output: *mut u8,
+    output_capacity: usize,
+    output_length: *mut usize,
+    error_buffer: *mut c_char,
+    error_capacity: usize,
+) -> i32 {
+    let result = panic::catch_unwind(|| -> Result<String, String> {
+        let path = text_arg(hap_path, "HAP 路径")?;
+        let id = text_arg(udid, "目标设备")?;
+        signing::use_original_signature(&path, &id).map(|direct| if direct { "original" } else { "sign" }.into())
     });
     match result {
         Ok(Ok(value)) => match write_output(output, output_capacity, output_length, &value) {
@@ -785,6 +863,79 @@ pub extern "C" fn yopu_sign_verify_material(
         }
         Err(_) => {
             write_error(error_buffer, error_capacity, "校验私钥与证书异常中止");
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn yopu_sign_verify_profile(
+    profile_path: *const c_char,
+    key_path: *const c_char,
+    cert_path: *const c_char,
+    error_buffer: *mut c_char,
+    error_capacity: usize,
+) -> i32 {
+    let result = panic::catch_unwind(|| -> Result<(), String> {
+        let key = text_arg(key_path, "私钥路径")?;
+        let cert = text_arg(cert_path, "证书路径")?;
+        let profile = text_arg(profile_path, "授权文件路径")?;
+        let hash = signing::signing_key_spki_sha256(&key)?;
+        let leaf = portable_verify::select_development_certificate(
+            &std::fs::read(cert).map_err(|_| "无法读取证书")?, &hash,
+        )?;
+        signing::check_profile_identity(&std::fs::read(profile).map_err(|_| "无法读取调试授权")?, &leaf, None)
+    });
+    match result {
+        Ok(Ok(())) => {
+            write_error(error_buffer, error_capacity, "");
+            0
+        }
+        Ok(Err(error)) => {
+            write_error(error_buffer, error_capacity, &error);
+            1
+        }
+        Err(_) => {
+            write_error(error_buffer, error_capacity, "校验私钥与证书异常中止");
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn yopu_ide_step(
+    credential_json: *const c_char,
+    output: *mut u8,
+    output_capacity: usize,
+    output_length: *mut usize,
+    error_buffer: *mut c_char,
+    error_capacity: usize,
+) -> i32 {
+    let result = panic::catch_unwind(|| -> Result<String, String> {
+        let json = raw_text_arg(credential_json, "开发工具请求", 256 * 1024)?;
+        deveco::bridge(&json)
+    });
+    match result {
+        Ok(Ok(value)) => match write_output(output, output_capacity, output_length, &value) {
+            Ok(()) => {
+                write_error(error_buffer, error_capacity, "");
+                0
+            }
+            Err(error) => {
+                write_error(error_buffer, error_capacity, &error);
+                1
+            }
+        },
+        Ok(Err(error)) => {
+            write_error(error_buffer, error_capacity, &error);
+            1
+        }
+        Err(_) => {
+            write_error(
+                error_buffer,
+                error_capacity,
+                "开发工具请求 异常中止",
+            );
             2
         }
     }

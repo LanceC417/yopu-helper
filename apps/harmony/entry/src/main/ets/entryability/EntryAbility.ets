@@ -153,6 +153,7 @@ export default class EntryAbility extends UIAbility {
         ? this.requestedColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
         : this.systemUsesDarkColors(configuredMode);
       const contentColor: string = isDark ? '#FFFFFF' : '#000000';
+      // @SuppressWarnings syscap
       win.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
         statusBarContentColor: contentColor,

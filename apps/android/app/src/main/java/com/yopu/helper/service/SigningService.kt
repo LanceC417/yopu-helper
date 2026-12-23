@@ -40,6 +40,7 @@ internal interface SigningAuth {
     fun authTokenFingerprint(): String
     fun getAppId(): String
     suspend fun resolveSigningApp(bundle: String) {}
+    suspend fun requireHuaweiSession(): String
     fun isLoggedIn(): Boolean
     fun isServiceAccountConfigured(): Boolean
     suspend fun ensureToken()
@@ -54,9 +55,10 @@ private class AuthServiceSigningAdapter(private val auth: AuthService) : Signing
     override fun getAuthMode(): String = auth.getAuthMode()
     override fun getClientId(): String = auth.getClientId()
     override fun getServiceAccountKeyId(): String = auth.getServiceAccountKeyId()
-    override fun authTokenFingerprint(): String = auth.authTokenFingerprint()
+    override fun authTokenFingerprint(): String = auth.signingFingerprint()
     override fun getAppId(): String = auth.signingAppId()
     override suspend fun resolveSigningApp(bundle: String) = auth.resolveSigningApp(bundle)
+    override suspend fun requireHuaweiSession(): String = auth.requireHuaweiSession()
     override fun isLoggedIn(): Boolean = auth.isLoggedIn()
     override fun isServiceAccountConfigured(): Boolean = auth.isServiceAccountConfigured()
     override suspend fun ensureToken() {
@@ -119,6 +121,8 @@ class SigningService internal constructor(
             transport.importP12(p12Path, password, keyOut, certOut)
         override suspend fun profileExpiry(profilePath: String): Long =
             transport.profileExpiry(profilePath)
+        override suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String) =
+            transport.verifyProfile(keyPath, certPath, profilePath)
         override suspend fun verifyMaterial(keyPath: String, certPath: String) =
             transport.verifyMaterial(keyPath, certPath)
         override suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
@@ -203,6 +207,9 @@ class SigningService internal constructor(
         )
         auth.setMetaBatch(values)
     }
+
+    private fun historyBinding(): String =
+        ProvisionPolicy.sha256Hex("history-v2|"+principalNow()+"|"+auth.getAppId().trim())
 
     private fun authSnapshot(): Pair<String, String> = Pair(principalNow(), auth.getAppId().trim())
 
@@ -512,6 +519,11 @@ class SigningService internal constructor(
         }
         try {
             return withContext(Dispatchers.IO) {
+                val session = auth.requireHuaweiSession()
+                check(session.isNotBlank()) { "请先登录华为账号。" }
+                check(File(hapPath).length() <= InstallInputSnapshot.MAX_SIGNING_BYTES) {
+                    "此安装包需要重新签名，Android 端目前只能为 100 MiB 以内的文件签名。"
+                }
                 InstallInputSnapshot.capture(File(hapPath), File(rootDir, "install-inputs"), expectedInputSha256).use { input ->
                 migrateLegacyIfNeeded()
                 logSink = log
@@ -542,14 +554,12 @@ class SigningService internal constructor(
                     if (bundleName.isEmpty()) throw IllegalStateException("未能解析 HAP 的 bundleName。")
                     log("bundle", bundleName)
                     signedBase().mkdirs()
-                    var udid = ""
+                    val udid = transport.udid(target)
+                    check(udid.isNotBlank()) { "请重新连接设备。" }
                     var deviceId = ""
                     check(expectedBundle == null || (!imported && expectedBundle == bundleName)) { "应用或签名方式已变化，请重新选择安装包。" }
-                    val principalHash = if (imported) "" else ProvisionPolicy.sha256Hex(principalNow())
-                    check(expectedPrincipalSha256 == null || (!imported && principalHash == expectedPrincipalSha256)) { "授权会话已变化，请重新选择原安装包并安装，不能沿用旧续签记录。" }
                     if (!imported) {
                         log("reading_udid", "")
-                        udid = transport.udid(target)
                         require(udid.isNotBlank()) { "无法读取设备信息，请重新连接。" }
                         deviceId = java.security.MessageDigest.getInstance("SHA-256").digest(udid.toByteArray())
                             .joinToString("") { "%02x".format(it) }
@@ -559,6 +569,13 @@ class SigningService internal constructor(
                         ensureOnlineReady()
                     }
 
+                    val principalHash = if (imported) "" else historyBinding()
+                    check(expectedPrincipalSha256 == null || (!imported && principalHash == expectedPrincipalSha256)) {
+                        "账号或应用授权已变化，请重新选择安装包。"
+                    }
+                    check(session == auth.requireHuaweiSession() && transport.udid(target) == udid) {
+                        "账号或设备已变化，请重新确认。"
+                    }
                     val materials: VersionRef = if (imported) {
                         importedSelected
                             ?: throw IllegalStateException("导入的签名材料不可用，请重新导入。")
@@ -620,7 +637,9 @@ class SigningService internal constructor(
                             scope = authSnapshot()
                             CandidateProfilePolicy.requireScope(materials, scope.first, scope.second, outputBundle, selectedUdid)
                         }
-                        if (!imported) check(principalHash == ProvisionPolicy.sha256Hex(principalNow())) { "安装前授权会话已变化，已停止安装。" }
+                        if (!imported) check(principalHash == historyBinding()) { "安装前授权会话已变化，已停止安装。" }
+                        check(session == auth.requireHuaweiSession()) { "华为登录已变化，请重新确认。" }
+                        check(transport.udid(target) == udid) { "目标设备已变化，请重新连接。" }
                         log("installing", "")
                         val output = transport.install(target, signedPath)
                         log("installed", "")

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 // Only a unique wildcard TCP listener owned by the OS debugging user is a
 // candidate. HdcDeviceBridge still requires an authenticated HDC/UDID check.
+#[cfg(any(test, target_os = "linux", target_env = "ohos"))]
 fn debug_listener_ports(table: &str) -> Vec<u16> {
     table.lines().filter_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -16,6 +17,7 @@ fn debug_listener_ports(table: &str) -> Vec<u16> {
     }).collect()
 }
 
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 fn debug_listener_port() -> Option<u16> {
     let mut ports = Vec::new();
     for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
@@ -64,7 +66,7 @@ fn local_reply(source: std::net::SocketAddr, port: u16, local: [u8; 4], peer: [u
         source.ip() == std::net::Ipv4Addr::from(local) || source.ip() == std::net::Ipv4Addr::from(peer))
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 fn discover_at(port: u16, timeout: Duration, local: [u8; 4], peer: [u8; 4]) -> io::Result<Option<u16>> {
     let socket = socket(port, local)?;
     socket.send_to(HANDSHAKE_MESSAGE.as_bytes(), (std::net::Ipv4Addr::from(peer), port))?;
@@ -110,13 +112,14 @@ fn wifi_address() -> Option<[u8; 4]> {
 
 static LOCAL_GENERATION:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
 pub fn cancel_local_discovery(){LOCAL_GENERATION.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 fn local_cancelled(generation:u64)->bool{LOCAL_GENERATION.load(std::sync::atomic::Ordering::Relaxed)!=generation}
 pub fn discover_local_port() -> io::Result<Option<u16>> {
-    let generation=LOCAL_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
     // Linux/OHOS treats the entire 127/8 range as loopback. Other hosts may
     // require an administrator-created alias, so discovery stays unavailable.
     #[cfg(any(target_os = "linux", target_env = "ohos"))]
     {
+        let generation=LOCAL_GENERATION.load(std::sync::atomic::Ordering::Relaxed);
         if local_cancelled(generation){return Ok(None);}
         if let Some(port) = debug_listener_port() { return Ok(Some(port)); }
         let diagnostic = crate::local_diag::debug_listener();
@@ -169,6 +172,13 @@ pub fn discover_lan_port(address: &str) -> io::Result<Option<u16>> {
         }
     }
     #[cfg(not(unix))] {Ok(None)}
+}
+
+// Match the non-Unix discovery path. Without a verified local interface,
+// the shared heartbeat must decline the probe instead of assuming a subnet.
+#[cfg(not(unix))]
+pub(crate) fn lan_interfaces() -> Vec<([u8; 4], [u8; 4])> {
+    Vec::new()
 }
 
 #[cfg(unix)]

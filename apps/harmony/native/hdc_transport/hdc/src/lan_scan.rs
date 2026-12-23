@@ -167,7 +167,7 @@ fn probe_socket()->io::Result<std::os::fd::OwnedFd>{
 }
 #[cfg(unix)]
 pub(super) fn connect_targets_capacity(targets: &[(Ipv4Addr,u16)], cancel: &AtomicBool, deadline: Instant, wait:Duration,capacity:usize) -> ConnectBatch {
-    use std::os::fd::{AsRawFd,FromRawFd,IntoRawFd,OwnedFd};
+    use std::os::fd::{AsRawFd,FromRawFd,IntoRawFd};
     let mut pending=Vec::new();
     let mut result=ConnectBatch::default();
     let interfaces=crate::local_discover::lan_interfaces();
@@ -322,6 +322,7 @@ fn probe_hints(targets:&[(Ipv4Addr,u16)],cancel:&AtomicBool,deadline:Instant)->V
 }
 
 /// Liveness only: never send a greeting or replace an authenticated HDC session.
+#[cfg(test)]
 fn endpoint_reachable(address:&SocketAddr)->bool {
     TcpStream::connect_timeout(address,Duration::from_millis(180)).is_ok()
 }
@@ -335,6 +336,7 @@ pub struct EndpointHealth {
 struct HealthPriority;
 impl HealthPriority{fn enter()->Self{HEALTH_CHECKING.fetch_add(1,Ordering::Relaxed);Self}}
 impl Drop for HealthPriority{fn drop(&mut self){HEALTH_CHECKING.fetch_sub(1,Ordering::Relaxed);}}
+#[cfg(test)]
 fn probe_endpoint(endpoint:&str,address:&SocketAddr)->EndpointHealth{probe_endpoint_cancelled(endpoint,address,&AtomicBool::new(false))}
 fn probe_endpoint_cancelled(endpoint:&str,address:&SocketAddr,cancel:&AtomicBool)->EndpointHealth{
     let started=Instant::now();

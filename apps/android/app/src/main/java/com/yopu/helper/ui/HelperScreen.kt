@@ -41,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -85,8 +86,9 @@ fun HelperScreen(
         history.edit().putString("recent", InstallHistory.encode(recent)).apply()
     }
     val scope = rememberCoroutineScope()
-    val directInstall = remember(hdc) { com.yopu.helper.service.DirectInstallService(java.io.File(context.filesDir,"direct-install-inputs"), hdc::install) }
-    val signingReady = signing.hasCredentials()
+    val directInstall = remember(hdc, auth) { com.yopu.helper.service.DirectInstallService(java.io.File(context.filesDir,"direct-install-inputs"), auth::requireHuaweiSession, hdc::install) }
+    var retrySignIn by remember { mutableStateOf(false) }
+    val signingReady = auth.hasHuaweiSession() && !retrySignIn
     var advanced by remember { mutableStateOf(false) }
     var loginMode by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
@@ -139,10 +141,32 @@ fun HelperScreen(
             installed = false
             installationStage = InstallationStage.CHECKING
             try {
-                if (!vm.isAddressConfirmed()) {
+                if (!vm.canPickPackage(auth.hasHuaweiSession())) {
                     error = strings.installHintChanged
                     installationStage = InstallationStage.FAILED
                     return@launch
+                }
+                val session = auth.requireHuaweiSession()
+                val identity = hdc.udid(target.target)
+                if (!vm.matchesDevice(com.yopu.helper.service.ProvisionPolicy.sha256Hex(identity.trim()))) {
+                    vm.clearTarget()
+                    error = strings.installHintChanged
+                    return@launch
+                }
+                if (previous == null) {
+                    val route = hdc.installRoute(file.absolutePath, identity)
+                    check(session == auth.requireHuaweiSession() && identity == hdc.udid(target.target)) {
+                        text("账号或设备已变化，请重新连接。", "Account or device changed. Reconnect first.")
+                    }
+                    if (route == "original") {
+                        installationStage = InstallationStage.INSTALLING
+                        directInstall.run(target.target, file, requireNotNull(hapInfo?.sha256))
+                        installationStage = InstallationStage.SUCCEEDED
+                        installed = true
+                        message = text("已保留原签名安装。", "Installed with the original signature.")
+                        return@launch
+                    }
+                    check(route == "sign") { "无法判断安装包签名。" }
                 }
                 if (previous != null) {
                     check(previous.canRenew) { text("旧记录缺少原安装包或授权绑定，请重新选择原安装包并安装。", "Legacy record has no package or authorization binding. Select and install the original package again.") }
@@ -179,6 +203,7 @@ fun HelperScreen(
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 installationStage = InstallationStage.FAILED
+                if (auth.getTokenExpiresAt() <= System.currentTimeMillis() / 1000) retrySignIn = true
                 error = e.message ?: strings.signInstallFailed
             } finally {
                 busy = false
@@ -188,13 +213,29 @@ fun HelperScreen(
 
     val renewal = signing.renewalStatus()
 
+    suspend fun verifyCurrentDevice(): Boolean {
+        val current = device ?: return false
+        if (!vm.canPickPackage(auth.hasHuaweiSession())) return false
+        val id = try {
+            hdc.udid(current.target).trim()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            ""
+        }
+        if (id.isNotEmpty() && vm.matchesDevice(com.yopu.helper.service.ProvisionPolicy.sha256Hex(id))) return true
+        vm.clearTarget()
+        error = strings.installHintChanged
+        return false
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || busy || !vm.canPickPackage(auth.hasHuaweiSession())) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
             error = null
             message = null
             try {
+                if (!verifyCurrentDevice()) return@launch
                 val (file, info) = withContext(Dispatchers.IO) { HapStore.import(context, uri) }
                 hapFile = file
                 hapInfo = info
@@ -210,6 +251,7 @@ fun HelperScreen(
     }
 
     val addressConfirmed = vm.isAddressConfirmed()
+    val deviceReady = vm.canPickPackage(signingReady) && hdc.available
     LaunchedEffect(loginMode) {
         if (loginMode != "auto" && loginMode != "manual") return@LaunchedEffect
         try {
@@ -217,7 +259,7 @@ fun HelperScreen(
                 delay(700)
                 val outcome = auth.pollLogin()
                 if (outcome.kind == "pending") continue
-                if (outcome.kind == "success") message = strings.loginDone
+                if (outcome.kind == "success") { retrySignIn = false; message = strings.loginDone }
                 else error = outcome.message.ifEmpty { strings.signingNeedLogin }
                 loginMode = ""
             }
@@ -225,6 +267,43 @@ fun HelperScreen(
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = e.message
             loginMode = ""
+        }
+    }
+    LaunchedEffect(signingReady) {
+        if (!signingReady) {
+            vm.clearTarget()
+            address = ""
+            return@LaunchedEffect
+        }
+        if (busy) return@LaunchedEffect
+        try {
+            auth.requireHuaweiSession()
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            retrySignIn = true
+            error = text("请重新登录华为账号。", "Sign in again to continue.")
+            return@LaunchedEffect
+        }
+        if (!hdc.available || device != null || address.isNotBlank()) return@LaunchedEffect
+        val endpoint = history.getString("endpoint", null) ?: return@LaunchedEffect
+        val expected = history.getString("device", null) ?: return@LaunchedEffect
+        address = endpoint
+        val seq = ++vm.connectSeq
+        busy = true
+        try {
+            val found = hdc.connect(endpoint)
+            val digest = com.yopu.helper.service.ProvisionPolicy.sha256Hex(hdc.udid(endpoint).trim().also { check(it.isNotEmpty()) })
+            if (seq == vm.connectSeq && signingReady && expected == digest && auth.hasHuaweiSession()) {
+                vm.confirmDevice(endpoint, found, digest)
+            } else if (seq == vm.connectSeq) {
+                vm.clearTarget()
+                error = strings.installHintChanged
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (seq == vm.connectSeq) vm.clearTarget()
+        } finally {
+            if (seq == vm.connectSeq) busy = false
         }
     }
     DisposableEffect(auth) {
@@ -279,6 +358,48 @@ fun HelperScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (!signingReady) {
+                SectionCard(strings.accountSection) {
+                    if (loginMode == "auto") {
+                        Text(strings.signingInWaiting)
+                        OutlinedButton(onClick = { auth.cancelLogin(); loginMode = "" }) { Text(strings.cancel) }
+                    } else if (loginMode == "manual") {
+                        Text(strings.manualCodeHint, style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text(strings.manualCodeLabel) })
+                        Button(enabled = !busy && code.isNotBlank(), onClick = {
+                            scope.launch {
+                                busy = true
+                                error = null
+                                try {
+                                    auth.submitCode(code.trim())
+                                    retrySignIn = false
+                                    code = ""
+                                    loginMode = ""
+                                    message = strings.loginDone
+                                } catch (e: Exception) {
+                                    error = e.message
+                                } finally { busy = false }
+                            }
+                        }) { Text(strings.confirmLogin) }
+                        OutlinedButton(enabled = !busy, onClick = { auth.cancelLogin(); code = ""; loginMode = "" }) { Text(strings.cancel) }
+                    } else if (auth.isConfigured()) {
+                        if (auth.getClientId().startsWith("deveco.")) {
+                            Text(strings.ideLoginNotice, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(enabled = !busy, onClick = {
+                            error = null
+                            try {
+                                if (authMode == AUTH_MODE_SERVICE_ACCOUNT) auth.setAuthMode("oauth")
+                                loginMode = auth.beginLogin()
+                            } catch (e: Exception) { error = e.message }
+                        }) { Text(strings.signInHuawei) }
+                    } else {
+                        Text(text("此版本暂未开通华为登录，暂时无法安装应用。","Huawei sign-in is unavailable in this build. Installation requires sign-in."))
+                    }
+                }
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                return@Column
+            }
             if (!hdc.available) {
                 Card(
                     colors = CardDefaults.cardColors(
@@ -320,60 +441,6 @@ fun HelperScreen(
                 }
             }
 
-            SectionCard(strings.pickTitle) {
-                Text(text("选择 HAP → 连接目标设备 → 安装。已签名 HAP 可直接安装；未签名 HAP 需导入已有签名，或使用有权限的 AGC 已登记应用。", "Choose HAP → connect the target → install. Already-signed packages can be installed directly. Unsigned packages require imported signing files or access to an existing AGC-registered app."), style = MaterialTheme.typography.bodySmall)
-                Button(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
-                    Text(strings.pickButton)
-                }
-                hapInfo?.let { info ->
-                    HorizontalDivider()
-                    InfoRow(strings.file, info.fileName)
-                    InfoRow(strings.bundle, info.bundleName)
-                    InfoRow(strings.versionLabel, "${info.versionName}（${info.versionCode}）")
-                    InfoRow(strings.size, formatSize(info.fileSize))
-                }
-            }
-
-            if (!signingReady) {
-                SectionCard(strings.accountSection) {
-                    if (loginMode == "auto") {
-                        Text(strings.signingInWaiting)
-                        OutlinedButton(onClick = { auth.cancelLogin(); loginMode = "" }) { Text(strings.cancel) }
-                    } else if (loginMode == "manual") {
-                        Text(strings.manualCodeHint, style = MaterialTheme.typography.bodySmall)
-                        OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text(strings.manualCodeLabel) })
-                        Button(enabled = !busy && code.isNotBlank(), onClick = {
-                            scope.launch {
-                                busy = true
-                                error = null
-                                try {
-                                    auth.submitCode(code.trim())
-                                    code = ""
-                                    loginMode = ""
-                                    message = strings.loginDone
-                                } catch (e: Exception) {
-                                    error = e.message
-                                } finally { busy = false }
-                            }
-                        }) { Text(strings.confirmLogin) }
-                        OutlinedButton(enabled = !busy, onClick = { auth.cancelLogin(); code = ""; loginMode = "" }) { Text(strings.cancel) }
-                    } else if (auth.isConfigured() && authMode != AUTH_MODE_SERVICE_ACCOUNT) {
-                        Button(enabled = !busy, onClick = {
-                            error = null
-                            try { loginMode = auth.beginLogin() } catch (e: Exception) { error = e.message }
-                        }) { Text(strings.signInHuawei) }
-                    } else {
-                        Text(strings.accountSetupHint)
-                        OutlinedButton(enabled = !busy, onClick = onOpenSettings) { Text(strings.settings) }
-                    }
-                }
-            } else {
-                Text(when {
-                    importedActive -> strings.signingReadyImported
-                    authMode == AUTH_MODE_SERVICE_ACCOUNT -> strings.signingReadyServiceAccount
-                    else -> strings.accountStatusLoggedIn
-                }, style = MaterialTheme.typography.bodySmall)
-            }
             SectionCard(strings.connectTitle) {
                 Text(
                     strings.connectDesc,
@@ -406,7 +473,10 @@ fun HelperScreen(
                                 val found = withContext(Dispatchers.IO) { hdc.connect(input) }
                                 // 防乱序：只采纳最新一次连接的结果。
                                 if (seq != vm.connectSeq) return@launch
-                                vm.confirmDevice(input, found)
+                                val digest = com.yopu.helper.service.ProvisionPolicy.sha256Hex(hdc.udid(input).trim().also { check(it.isNotEmpty()) })
+                                if (seq != vm.connectSeq) return@launch
+                                vm.confirmDevice(input, found, digest)
+                                history.edit().putString("endpoint", input).putString("device", digest).apply()
                                 log(strings.logConnected.format(found.model))
                             } catch (e: Exception) {
                                 if (seq != vm.connectSeq) return@launch
@@ -430,7 +500,32 @@ fun HelperScreen(
                 }
             }
 
-            SectionCard(strings.installTitle) {
+            if (deviceReady) SectionCard(strings.pickTitle) {
+                Text(text("选择应用后，助手会自动检查签名。","The signature is checked automatically."), style = MaterialTheme.typography.bodySmall)
+                Button(onClick = {
+                    if (busy || !vm.canPickPackage(auth.hasHuaweiSession())) return@Button
+                    scope.launch {
+                        busy = true
+                        error = null
+                        try {
+                            if (verifyCurrentDevice()) picker.launch(arrayOf("*/*"))
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }, enabled = !busy) {
+                    Text(strings.pickButton)
+                }
+                hapInfo?.let { info ->
+                    HorizontalDivider()
+                    InfoRow(strings.file, info.fileName)
+                    InfoRow(strings.bundle, info.bundleName)
+                    InfoRow(strings.versionLabel, "${info.versionName}（${info.versionCode}）")
+                    InfoRow(strings.size, formatSize(info.fileSize))
+                }
+            }
+
+            if (deviceReady && hapFile != null) SectionCard(strings.installTitle) {
                 val target = device
                 val file = hapFile
                 // P1-03：输入偏离已确认地址即失能安装。
@@ -456,63 +551,27 @@ fun HelperScreen(
                     enabled = !busy && hdc.available && signingReady && target != null && file != null && installArmed,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(strings.signAndInstall)
+                    Text(text("安装到 ", "Install on ") + (target?.model ?: text("设备", "device")))
                 }
-                OutlinedButton(onClick = { advanced = !advanced }) {
-                    Text(if (advanced) text("收起高级选项","Hide advanced options") else text("高级选项","Advanced options"))
-                }
-                if (file != null) {
-                    Text(text("已有有效签名的 HAP 可直接安装，不访问云端；是否适配本设备由系统校验。", "Already-signed HAPs can be installed directly without cloud access. The device OS verifies compatibility."), style = MaterialTheme.typography.bodySmall)
-                    OutlinedButton(
-                        onClick = {
-                            if (target != null && file != null) {
-                                scope.launch {
-                                    busy = true
-                                    error = null
-                                    message = null
-                                    installed = false
-                                    try {
-                                        // 直接安装也必须重新核验当前已确认目标，不能沿用旧按钮闭包。
-                                        if (!vm.isAddressConfirmed()) {
-                                            error = strings.installHintChanged
-                                            return@launch
-                                        }
-                                        installationStage = InstallationStage.INSTALLING
-                                        log(strings.logInstalling.format(file.name))
-                                        val output = directInstall.run(target.target, file, hapInfo?.sha256?.takeIf { it.isNotEmpty() })
-                                        if (output.isNotBlank()) log(output.trim())
-                                        installationStage = InstallationStage.SUCCEEDED
-                                        installed = true
-                                        message = strings.installDone
-                                        log(strings.logInstallDone)
-                                    } catch (e: Exception) {
-                                        if (e is kotlinx.coroutines.CancellationException) throw e
-                                        installationStage = InstallationStage.FAILED
-                                        error = e.message ?: strings.installFailed
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            }
-                        },
-                        enabled = !busy && hdc.available && target != null && file != null && installArmed,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(strings.directInstall)
-                    }
-                }
-                if (installationStage != InstallationStage.IDLE) {
-                    Text(installationStage.label(zh), style = MaterialTheme.typography.bodySmall,
-                        color = if (installationStage == InstallationStage.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (busy) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                message?.let {
-                    Text(it, color = MaterialTheme.colorScheme.primary)
-                }
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error)
+            }
+            if (installationStage != InstallationStage.IDLE) {
+                Text(installationStage.label(zh), style = MaterialTheme.typography.bodySmall,
+                    color = if (installationStage == InstallationStage.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            message?.let {
+                Text(it, color = MaterialTheme.colorScheme.primary)
+            }
+            error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error)
+            }
+            if (logs.isNotEmpty()) {
+                androidx.compose.material3.TextButton(onClick = { advanced = !advanced }) {
+                    Text(strings.logsTitle)
+                    Icon(painterResource(R.drawable.ic_chevron_right), null,
+                        modifier = Modifier.size(20.dp).rotate(if (advanced) 90f else 0f))
                 }
             }
 

@@ -58,7 +58,8 @@ const methodNames = [
   'strings', 'errorText', 'storageBlockedMessage', 'rejectIfStorageUnavailable', 'markStorageUnavailable',
   'getLegacyConflictView', 'confirmLegacyRebind',
   'retryStorage', 'refreshProfileMeta', 'bundledClientId', 'refreshSigningState', 'signingUsable', 'accountSignedIn',
-  'initAccount', 'profileDate', 'signAndInstall'
+  'initAccount', 'profileDate', 'signAndInstall', 'deviceReady', 'pickHapFile', 'transportAvailable',
+  'formatSize', 'finishLogin', 'reconnectKnownDevice', 'connect', 'resetSelection', 'logoutHuawei'
 ];
 const pageSource = ['class Page {', ...methodNames.map((n) => '  ' + extractMethod(indexSource, n)), '}', 'module.exports = { Page };'].join('\n');
 const pageTranspiled = ts.transpileModule(pageSource, {
@@ -148,6 +149,7 @@ class MemoryAuth {
   getServiceAccountSubAccount() { return this.ready ? 'live-sub-account' : ''; }
   getAppId() { return this.ready ? this.appId : ''; }
   hasClientSecret() { return this.ready; }
+  hasHuaweiSession() { return false; } // This fixture only has a service account.
   isLoggedIn() { return this.ready; }
   getClientId() { return this.ready ? 'synthetic-oauth-client' : ''; }
   getRedirectUri() { return 'https://example.invalid/oauth/callback'; }
@@ -202,6 +204,65 @@ async function test(name, fn) {
 }
 
 (async () => {
+  await test('登录、设备、选包和安装按顺序出现，开发者选项独立导航，退出登录保留确认', async () => {
+    const home = indexSource.slice(indexSource.indexOf('  MainPage() {'), indexSource.indexOf('  SettingsPage() {'));
+    const order = ['this.HomeAccountCard()', 'this.strings().connectTitle', 'this.strings().pickTitle', 'this.strings().installTitle'].map(k => home.indexOf(k));
+    assert.ok(order.every((i, n) => i >= 0 && (!n || i > order[n-1])));
+    assert.ok(home.slice(order[1], order[2]).includes('if (this.deviceReady())'));
+    assert.ok(indexSource.includes("pushPath({ name: 'developer' })"));
+    assert.ok(indexSource.includes('this.confirmSignOut()') && indexSource.includes('sys.symbol.arrow_right_and_square'));
+    assert.ok(!indexSource.includes('收起开发者选项'));
+    const modulePath = path.resolve(path.dirname(indexFile), '../../module.json5');
+    const skill = JSON.parse(fs.readFileSync(modulePath, 'utf8')).module.abilities[0].skills.find(s => s.uris);
+    assert.ok(skill.actions.includes('ohos.want.action.viewData') && skill.entities.includes('entity.system.browsable'));
+    const uri = skill.uris[0];
+    const callback = fs.readFileSync(path.join(root,'apps/harmony/native/hdc_bridge/src/oauth_callback.rs'),'utf8');
+    assert.ok(callback.includes(uri.scheme + '://' + uri.host + '/' + uri.path + '"'));
+  });
+  await test('未登录、未确认、改地址、断连、换机不打开文件选择器，同一设备回连才放行', async () => {
+    const original = global.resolveInstallTarget;
+    const guards = loadTsModule(path.resolve(path.dirname(indexFile), '../utils/PageGuards.ets'));
+    const auth = new MemoryAuth();
+    const page = makePage(auth, {preexistingReady:true});
+    const hash = s => require('node:crypto').createHash('sha256').update(s).digest('hex');
+    let picks = 0, reconnected = 0, active = true;
+    global.resolveInstallTarget = guards.resolveInstallTarget;
+    global.applyConnectResult = guards.applyConnectResult;
+    global.sha256Hex = hash;
+    global.formatString = stringsModule.formatString;
+    global.pickHap = async () => { picks++; return {fileName:'test.hap',path:'/test.hap',size:42,sha256:'aa'}; };
+    try {
+      auth.hasHuaweiSession = () => active;
+      auth.getMeta = () => JSON.stringify(['192.168.1.8:55555',hash('one')]);
+      auth.setMeta = async () => {};
+      auth.logout = async () => {active = false;};
+      page.refreshSigningState = () => {page.loggedIn = active;};
+      Object.assign(page,{address:'',connectedEndpoint:'',connectedModel:'',confirmedIdentity:'',hapPath:'',loginEpoch:0,accountBusy:false});
+      page.transport.connect = async () => {reconnected++;return 'phone';};
+      page.transport.udid = async () => 'one';
+      page.transport.hapBundleName = async () => 'org.demo';
+      await page.pickHapFile();
+      assert.equal(picks,0);
+      page.finishLogin();
+      await new Promise(resolve=>setImmediate(resolve));
+      assert.equal(reconnected,1);assert.equal(page.deviceReady(),true);
+      page.loggedIn = false; await page.pickHapFile();
+      page.loggedIn = true; page.address='192.168.1.9:55555'; await page.pickHapFile();
+      page.address=page.connectedEndpoint; page.transport.udid=async()=>{throw Error('offline');};
+      await page.pickHapFile();assert.equal(page.deviceReady(),false);
+      assert.equal(picks,0);
+      page.transport.udid=async()=>'one';await page.connect();
+      await page.pickHapFile();assert.equal(picks,1);assert.equal(page.hapPath,'/test.hap');
+      page.transport.udid=async()=>'two';await page.pickHapFile();
+      assert.equal(picks,1);assert.equal(page.deviceReady(),false);
+      await page.connect();assert.equal(page.hapPath,'');
+      await page.pickHapFile();assert.equal(picks,2);
+      await page.logoutHuawei();assert.equal(page.deviceReady(),false);assert.equal(page.hapPath,'');
+    } finally {
+      global.resolveInstallTarget=original;
+      for(const k of ['sha256Hex','formatString','pickHap','applyConnectResult']) delete global[k];
+    }
+  });
   await test('旧历史仍可展示但点击续签缺少原包/账号绑定时零签装、零强制换材', async () => {
     const auth = new MemoryAuth();const page=makePage(auth,{preexistingReady:true});
     page.ctx={filesDir:'/synthetic'};page.recent=[{file:'hap-1-1.hap',bundle:'com.example.demo',device:'a'.repeat(64),model:'synthetic',expires:1893456000}];
@@ -297,7 +358,7 @@ async function test(name, fn) {
     assert.equal(page.getLegacyConflictView().canConfirm, true);
   });
 
-  await test('确认成功：trim 后传实际输入而非旧偏好；重新 strict init/recovery 后恢复账号与可签装状态并显示成功', async () => {
+  await test('确认成功：trim 后传实际输入而非旧偏好；重新 strict init/recovery 后恢复服务账号但仍要求个人登录并显示成功', async () => {
     const auth = new MemoryAuth(); const page = makePage(auth);
     await page.initAccount();
     const audit = page.getLegacyConflictView(); assert.equal(audit.previousAppId, 'legacy.previous.app'); assert.equal(audit.appIdInput, '');
@@ -314,14 +375,14 @@ async function test(name, fn) {
     assert.equal(view.pending, false); assert.equal(view.error, ''); assert.equal(view.message, getStrings('zh').legacyRebindSuccess);
     assert.equal(view.keyId, ''); assert.equal(view.subAccount, ''); assert.equal(view.previousAppId, ''); assert.equal(view.appIdInput, '');
     assert.equal(auth.getLegacyAppIdConflict(), null);
-    assert.equal(page.loggedIn, true); assert.equal(page.waitingLogin, false); assert.equal(page.saConfigured, true);
+    assert.equal(page.loggedIn, false); assert.equal(page.waitingLogin, false); assert.equal(page.saConfigured, true);
     assert.equal(page.authMode, 'service_account'); assert.equal(page.saKeyId, 'LIVE_KEY_ID'); assert.equal(page.saSubAccount, 'live-sub-account'); assert.equal(page.saAppIdInput, 'verified.actual.app'); assert.equal(page.oauthHasSecret, true);
     assert.equal(page.signingSource, 'online'); assert.equal(page.signingReady, true); assert.equal(page.importedReady, false);
     assert.equal(page.renewalStatus, 'valid'); assert.equal(page.renewalDays, 23); assert.equal(page.renewalSource, 'online'); assert.equal(page.profileExpiresAt, 1893456000000);
-    assert.equal(page.signingUsable(), true); assert.equal(page.accountSignedIn(), true);
+    assert.equal(page.signingUsable(), false); assert.equal(page.accountSignedIn(), false);
     assert.equal(signing.signCalls, 0);
     await page.signAndInstall(false);
-    assert.equal(signing.signCalls, 1); assert.equal(page.installed, true); assert.equal(page.error, ''); assert.equal(page.message, '安装成功 · 签名有效至 ' + new Date(1893456000000).toLocaleDateString()); assert.equal(page.busy, false);
+    assert.equal(signing.signCalls, 0); assert.equal(page.installed, false); assert.ok(page.error, 'service account alone must not permit installation'); assert.equal(page.busy, false);
   });
 
   await test('确认写入失败：错误展示在内容区，pending/实际主体/用户输入保留，不加锁可改值重试成功', async () => {
@@ -342,11 +403,11 @@ async function test(name, fn) {
     page.legacyConflictAppIdInput = 'retry.corrected.app';
     await page.confirmLegacyRebind();
     assert.deepEqual(auth.confirmCalls, ['first.attempt.app', 'retry.corrected.app']);
-    assert.equal(auth.initCalls, 2); assert.equal(page.storageReady, true); assert.equal(page.loggedIn, true); assert.equal(page.signingUsable(), true);
+    assert.equal(auth.initCalls, 2); assert.equal(page.storageReady, true); assert.equal(page.loggedIn, false); assert.equal(page.signingUsable(), false);
     view = page.getLegacyConflictView();
     assert.equal(view.pending, false); assert.equal(view.error, ''); assert.equal(view.message, getStrings('en').legacyRebindSuccess); assert.equal(view.appIdInput, '');
     const signing = createdSignings()[0]; assert.equal(signing.recoveryCalls, 1);
-    await page.signAndInstall(false); assert.equal(signing.signCalls, 1); assert.equal(page.installed, true);
+    await page.signAndInstall(false); assert.equal(signing.signCalls, 0); assert.equal(page.installed, false);
   });
 
   await test('空错误消息失败回退本地化 legacyRebindFailed，不误报成功', async () => {
@@ -379,7 +440,7 @@ async function test(name, fn) {
     assert.deepEqual(auth.confirmCalls, ['only.once.app']);
     assert.equal(auth.initCalls, 2); assert.equal(auth.appId, 'only.once.app'); assert.equal(page.accountBusy, false);
     view = page.getLegacyConflictView(); assert.equal(view.pending, false); assert.equal(view.busy, false); assert.equal(view.canConfirm, false);
-    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), true);
+    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), false);
     await page.confirmLegacyRebind(); assert.equal(auth.confirmCalls.length, 1, 'cleared pending ignores stale invocation');
   });
 
@@ -396,7 +457,7 @@ async function test(name, fn) {
     assert.equal(page.accountBusy, true); assert.equal(page.storageReady, false); assert.equal(page.signingUsable(), false); assert.equal(page.signing, null);
     await page.signAndInstall(false); assert.equal(createdSignings().length, 0);
     auth.initGate.resolve(); await running;
-    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), true); assert.equal(page.accountBusy, false);
+    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), false); assert.equal(page.accountBusy, false);
     assert.equal(createdSignings().length, 1); assert.equal(createdSignings()[0].recoveryCalls, 1);
   });
 
@@ -414,7 +475,7 @@ async function test(name, fn) {
     const view = page.getLegacyConflictView(); assert.equal(view.pending, false); assert.equal(view.message, '');
     assert.equal(page.storageReady, false); assert.equal(page.storageError, '签名索引恢复失败：模拟');
     assert.equal(page.signingUsable(), false); assert.equal(page.loggedIn, false); assert.equal(page.signingReady, false);
-    await page.retryStorage(); assert.equal(auth.initCalls, 3); assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), true);
+    await page.retryStorage(); assert.equal(auth.initCalls, 3); assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), false);
     assert.equal(createdSignings()[0].signCalls, 0);
   });
 
@@ -432,7 +493,7 @@ async function test(name, fn) {
     let view = page.getLegacyConflictView();
     assert.equal(view.pending, false); assert.equal(view.message, ''); assert.equal(view.canConfirm, false);
     await page.retryStorage();
-    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), true);
+    assert.equal(page.storageReady, true); assert.equal(page.signingUsable(), false);
     view = page.getLegacyConflictView(); assert.equal(view.pending, false); assert.equal(view.message, '');
     assert.equal(createdSignings().length, 1, 'retry after confirmation reuses initialized recovery, no extra pending confirmation');
   });
@@ -453,7 +514,7 @@ async function test(name, fn) {
     await page.retryStorage();
     assert.equal(page.storageReady, true); assert.equal(page.storageError, ''); assert.equal(auth.initCalls, 2);
     view = page.getLegacyConflictView(); assert.equal(view.pending, false); assert.equal(view.canConfirm, false);
-    assert.equal(page.signingUsable(), true); assert.equal(page.loggedIn, true);
+    assert.equal(page.signingUsable(), false); assert.equal(page.loggedIn, false);
   });
 
   await test('兼容尚无冲突 API 的旧 Auth 形态：getter 异常仅按普通存储故障处理，不抛穿 UI', async () => {

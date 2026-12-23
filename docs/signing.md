@@ -25,6 +25,8 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 
 ## 认证方式
 
+四端默认内置开发工具标识 `1007`。用户在华为页面授权后，助手根据当前团队、包名、开发证书与目标设备申请调试 Profile，无需预先关联市场应用。续签会重新申请 Profile。未关联签发可能改变 `appIdentifier`，不能保证覆盖安装或保留数据。详见[登录通道和验收步骤](huawei-access.md)。下文介绍可选的平台 OAuth。
+
 ### 华为账号登录
 
 维护者需先确认[平台 OAuth 授权](https://developer.huawei.com/consumer/en/doc/appgallery-connect-guides/agcapi-getstarted-0000001111845114/)、回调地址、应用查询及[调试 Profile 申请](https://developer.huawei.com/consumer/en/doc/app/agc-help-provision-api-apply-provision-0000002271000689/)权限。客户端请求 AGC 的 `publish` 和 `develop` 授权范围。默认仓库未配置获批的客户端，真实账号尚待联调。
@@ -33,9 +35,9 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 
 桌面与 Android 构建可读取 `YOPU_OAUTH_CLIENT_ID`，鸿蒙通过 `entry/src/main/resources/base/element/string.json` 的 `oauth_client_id` 设置公开标识。禁止将客户端密钥或服务账号私钥打入安装包。
 
-### Service Account（开发者选项）
+### 个人登录与旧材料
 
-用户在华为开发者联盟创建服务账号并下载私有密钥 JSON（含 `key_id`、`private_key`、`sub_account`、可选 `token_uri`），同时填写 AGC 项目应用 `appId`。应用本地用私钥签发 PS256 JWT（有效期 1 小时），作为 `Authorization: Bearer <JWT>` 调用 Connect API。私钥 JSON 存入系统安全存储，绝不上传。
+四端安装和续签均要求有效的个人华为账号会话。旧版服务账号相关代码用于兼容历史配置，不能代替个人登录。导入 DevEco 材料只改变签名来源。
 
 ### OAuth 回调与令牌
 
@@ -47,10 +49,14 @@ HarmonyOS 安装 HAP 时会校验签名与 Profile。调试安装要求 Profile 
 - 桌面端默认监听 `http://127.0.0.1:17840/callback` 本机回环回调，授权后自动换取 token；非回环 `https://` 回调退回手动粘贴授权码。
 - 移动端同样支持浏览器授权、回环回调与手动粘贴授权码兜底。
 
-## 自动化申请流程
+## 安装前检查
+
+登录后从 HAP 读取签名信息和包名。调试包检查生效时间、到期时间和目标设备，发布包保留原签名交给目标系统核验。未签名或调试授权过期、设备不匹配的包进入签名流程。无法识别的签名会提示错误。续签明确要求重新申请，不复用原包签名。
+
+## 平台 OAuth 自动化申请流程
 
 1. 读取 HAP 包名，通过内置 HDC 读取目标设备 UDID。
-2. OAuth 模式查询团队，按包名筛选 HarmonyOS 应用。如果返回的是显示名，再查应用详情核对团队、应用 ID 和包名。团队或应用不唯一时停止。服务账号沿用显式配置的应用 ID。
+2. OAuth 模式查询团队，按包名筛选 HarmonyOS 应用。如果返回的是显示名，再查应用详情核对团队、应用 ID 和包名。团队或应用不唯一时停止。
 3. 检查已有签名材料。需要申请时注册或查询设备、复用证书或在本机生成密钥和 CSR 申请证书。
 4. 用设备 ID、证书 ID 和应用 ID 申请调试 Profile，校验材料并在宿主本机签名。
 5. 安装成功后保存记录。续签会重新请求 Profile，签发时间未延长时给出提示。
@@ -97,7 +103,7 @@ UDID 可在目标设备开启开发者模式与 USB 调试后，通过宿主端�
 - 在线缓存同时校验认证身份、认证方式、`appId`、包名、目标 UDID、证书、版本和有效期。切换账号或设备后重新核对。
 - 移动端先写入独立目录并完成校验，随后切换当前版本。中途失败时保留原版本。签名结果单独输出，源 HAP 保持不变。
 - 解析 Profile 时检查 CMS / PKCS#7 SignedData 结构和有效期。移动端签名前还会比对私钥导出的公钥与叶证书公钥。
-- **验证范围**。通过本地格式、摘要或密钥匹配检查，仍需验证华为签发链及 Profile 对证书、包名和设备的绑定。合成样本无法证明真机可安装。
+- 重新签名时核对开发证书、包名和设备授权。原包安装前的本地检查仅用于选择安装方式，签发链和最终可安装性由目标系统校验。
 - 安装包使用原始 `bundleName`。更改应用展示名不会改写包名。变更包名后需要重新申请 Profile。
 
 ## 内置签名

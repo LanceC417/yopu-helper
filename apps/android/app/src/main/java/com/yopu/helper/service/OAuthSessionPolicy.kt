@@ -16,6 +16,18 @@ internal object OAuthSessionPolicy {
     fun sessionAfterRefresh(current: String): String =
         current.trim().ifEmpty { newSessionId() }
 
+    // Only the validated IDE ticket contains a stable developer ID. Ordinary
+    // OAuth stays scoped to its session, and a session change still aborts installs.
+    fun signingFingerprint(client: String, refresh: String, session: String): String {
+        if (!client.startsWith("deveco.")) return fingerprint(session)
+        val prefix = "ide:$client:"
+        if (!refresh.startsWith(prefix)) return ""
+        val parts = refresh.removePrefix(prefix).split(':', limit = 2)
+        if (parts.size != 2 || !parts[0].matches(Regex("[0-9]{1,64}")) ||
+            !parts[1].matches(Regex("[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+"))) return ""
+        return ProvisionPolicy.sha256Hex("ide-owner-v1:$client:" + parts[0])
+    }
+
     /** 未登录或没有会话时返回空字符串，不产生可复用的主体指纹。 */
     fun fingerprint(sessionId: String): String {
         val id = sessionId.trim()

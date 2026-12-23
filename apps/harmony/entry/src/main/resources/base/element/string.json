@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "deveco_app_id",
+      "value": "1007"
+    },
+    {
       "name": "oauth_client_id",
       "value": ""
     },

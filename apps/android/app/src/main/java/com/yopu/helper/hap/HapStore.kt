@@ -2,6 +2,7 @@ package com.yopu.helper.hap
 
 import android.content.Context
 import android.net.Uri
+import com.yopu.helper.service.InstallInputSnapshot
 import android.provider.OpenableColumns
 import org.json.JSONObject
 import java.io.File
@@ -45,8 +46,17 @@ object HapStore {
         ) { staging ->
             resolver.openInputStream(uri)?.use { input ->
                 staging.outputStream().use { output ->
-                    val buffer=ByteArray(128*1024);var total=0L
-                    while(true) {val n=input.read(buffer);if(n<0)break;total+=n;if(total>com.yopu.helper.service.InstallInputSnapshot.MAX_BYTES)throw HapException("HAP 超过 100 MiB 大小限制。");output.write(buffer,0,n)}
+                    val buffer = ByteArray(128 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > InstallInputSnapshot.MAX_BYTES) {
+                            throw HapException("HAP 超过 500 MiB 大小限制。")
+                        }
+                        output.write(buffer, 0, count)
+                    }
                 }
             } ?: throw HapException("无法读取选择的文件。")
         }
@@ -69,7 +79,7 @@ object HapStore {
             writeStaging(staging)
             if (!staging.isFile || staging.length() <= 0L) throw HapException("HAP 文件为空。")
             // 先在 staging 上解析，非法文件不进 hap/ 缓存。
-            parse(staging)
+            val parsed = parse(staging)
 
             hapDir.mkdirs()
             val target = nextInternalTarget(hapDir)
@@ -77,7 +87,6 @@ object HapStore {
                 staging.copyTo(target, overwrite = true)
                 staging.delete()
             }
-            val parsed = parse(target)
             return target to parsed.copy(fileName = shown, fileSize = target.length())
         } catch (e: HapException) {
             runCatching { if (staging.exists()) staging.delete() }
@@ -137,7 +146,7 @@ object HapStore {
                     moduleName = module?.optString("name").orEmpty(),
                     deviceTypes = deviceTypes,
                     fileSize = file.length(),
-                    sha256 = com.yopu.helper.service.InstallInputSnapshot.sha256(file),
+                    sha256 = InstallInputSnapshot.sha256(file),
                 )
             }
         } catch (e: HapException) {

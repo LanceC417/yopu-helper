@@ -6,7 +6,10 @@ import {
   hapBundleName,
   importP12,
   installHap,
+  installRoute as nativeInstallRoute,
+  verifyProfile as nativeVerifyProfile,
   profileExpiry,
+  ideStep,
   serviceAccountJwt,
   oauthPoll,
   oauthStart,
@@ -47,12 +50,15 @@ export interface HdcTransport {
 
   profileExpiry(profilePath: string): Promise<number>;
 
+  installRoute(hapPath: string, deviceId: string): Promise<string>;
+  verifyProfile(keyPath: string, certPath: string, profilePath: string): Promise<void>;
   verifyMaterial?(keyPath: string, certPath: string): Promise<void>;
 
   verifyCandidate?(keyPath: string, certPath: string, profilePath: string,
     bundleName: string, udidValue: string, approvedAcls: string[]): Promise<VerifiedCandidateReceipt>;
 
 
+  ideStep(payload: string): Promise<string>;
   serviceAccountJwt(credentialJson: string): Promise<string>;
 
   oauthStart(port: number, callbackPath: string, expectedState: string): void;
@@ -150,6 +156,16 @@ class NativeHdcTransport implements HdcTransport {
     return value;
   }
 
+  async installRoute(hapPath: string, deviceId: string): Promise<string> {
+    this.ensureAvailable();
+    return await nativeInstallRoute(hapPath, deviceId);
+  }
+
+  async verifyProfile(keyPath: string, certPath: string, profilePath: string): Promise<void> {
+    this.ensureAvailable();
+    await nativeVerifyProfile(keyPath, certPath, profilePath);
+  }
+
   async verifyMaterial(keyPath: string, certPath: string): Promise<void> {
     this.ensureAvailable();
     await nativeVerifyMaterial(keyPath, certPath);
@@ -169,6 +185,10 @@ class NativeHdcTransport implements HdcTransport {
       throw new Error('候选签名校验回执无效。');
     }
     return receipt;
+  }
+
+  async ideStep(payload: string): Promise<string> {
+    return await ideStep(payload);
   }
 
   async serviceAccountJwt(credentialJson: string): Promise<string> {

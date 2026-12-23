@@ -1,10 +1,10 @@
 {
   "app": {
-    "bundleName": "com.yopu.helper",
+    "bundleName": "com.yopu.yhelper",
     "vendor": "yopu",
     "versionCode": 1000000,
     "versionName": "0.1.0",
-    "icon": "$media:app_icon",
+    "icon": "$media:launcher_layered",
     "label": "$string:app_name"
   }
 }

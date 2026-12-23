@@ -1,7 +1,7 @@
 //! 华为账号 OAuth + AGC（AppGallery Connect）官方 Connect API 接口层。
 //!
-//! 支持两种认证方式：
-//! - Service Account（推荐）：导入 AGC 下载的服务账号私有密钥 JSON，本地生成
+//! 个人账号登录支持平台 OAuth 或单独配置的开发工具通道。
+//! - Service Account（兼容）：导入 AGC 下载的服务账号私有密钥 JSON，本地生成
 //!   PS256 JWT，直接作为 `Authorization: Bearer <JWT>` 调用 Connect API。
 //! - OAuth 授权码（兼容旧配置）：浏览器登录华为账号，access_token 过期时
 //!   用 refresh_token 自动续期；配置了 client_secret 时一并提交。
@@ -41,6 +41,16 @@ impl OAuthConfig {
         let client_id = client_id.into().trim().to_string();
         if client_id.is_empty() || client_id == "TODO_REPLACE_WITH_CLIENT_ID" {
             return Err(AppError::OauthConfigMissing);
+        }
+        if let Some(id) = client_id.strip_prefix("deveco.") {
+            if id.is_empty() || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(AppError::OauthConfigMissing);
+            }
+            return Ok(Self {
+                client_id,
+                redirect_uri: DEFAULT_REDIRECT_URI.into(),
+                client_secret: None,
+            });
         }
         let redirect_uri = redirect_uri
             .map(|u| u.trim().to_string())
@@ -127,14 +137,66 @@ pub struct AgcClient {
     oauth: OAuthConfig,
 }
 
+// Native HTTP stays on the host. Never include token-bearing URLs, response
+// bodies or request errors in user-visible messages.
+async fn ide_execute(http: &reqwest::Client, mut input: Value) -> AppResult<Value> {
+    let invalid = || AppError::Other("开发工具授权响应异常，请稍后重试。".into());
+    for _ in 0..4 {
+        let plan = yopu_hdc_bridge::deveco::step(&input).map_err(AppError::Other)?;
+        if let Some(value) = plan["value"].as_str() {
+            return serde_json::from_str(value).map_err(|_| invalid());
+        }
+        let url = plan["url"].as_str().ok_or_else(invalid)?;
+        let mut request = match plan["body"].as_str() {
+            Some(body) => http.post(url).body(body.to_string()),
+            None => http.get(url),
+        };
+        for (key, value) in plan["headers"].as_object().ok_or_else(invalid)? {
+            request = request.header(key, value.as_str().ok_or_else(invalid)?);
+        }
+        let response = request.send().await.map_err(|_| invalid())?;
+        if response.status().as_u16() == 401 {
+            return Err(AppError::NotLoggedIn);
+        }
+        if !response.status().is_success() {
+            return Err(AppError::Other(format!(
+                "华为开发工具请求失败（HTTP {}），请检查账号和接口授权。",
+                response.status().as_u16()
+            )));
+        }
+        input["next"] = plan["next"].clone();
+        input["reply"] = Value::String(response.text().await.map_err(|_| invalid())?);
+    }
+    Err(invalid())
+}
+
 impl AgcClient {
     pub fn new(oauth: OAuthConfig) -> AppResult<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .user_agent("yopu-helper/0.1.0")
-            .build()
-            .map_err(|e| AppError::Network(e.to_string()))?;
+        let http = build_http_client()?;
         Ok(Self { http, oauth })
+    }
+
+    async fn ide_login(&self, path: &str, code: &str, ticket: &str) -> AppResult<OAuthToken> {
+        let data = ide_execute(
+            &self.http,
+            json!({"client":self.oauth.client_id,
+            "path":path,"code":code,"ticket":ticket}),
+        )
+        .await?;
+        Ok(OAuthToken {
+            access_token: data["access_token"]
+                .as_str()
+                .ok_or(AppError::NotLoggedIn)?
+                .to_string(),
+            refresh_token: Some(
+                data["refresh_token"]
+                    .as_str()
+                    .ok_or(AppError::NotLoggedIn)?
+                    .to_string(),
+            ),
+            expires_at: now_unix() + data["expires_in"].as_i64().ok_or(AppError::NotLoggedIn)?,
+            session_id: Some(new_oauth_session_id()),
+        })
     }
 
     pub fn authorize_url(&self) -> String {
@@ -142,6 +204,9 @@ impl AgcClient {
     }
 
     pub fn authorize_url_with_state(&self, state: Option<&str>) -> String {
+        if let Some(id) = self.oauth.client_id.strip_prefix("deveco.") {
+            return format!("https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=17840&appid={id}&code={}",url_encode(state.unwrap_or_default()));
+        }
         let mut url = format!(
             "{OAUTH_AUTHORIZE_URL}?response_type=code&client_id={}\
              &redirect_uri={}&scope=openid+profile+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fpublish+https%3A%2F%2Fwww.huawei.com%2Fauth%2Fagc%2Fdevelop&access_type=offline",
@@ -201,6 +266,9 @@ impl AgcClient {
 
     /// 用授权 code 换 access token（可按需附带 client_secret）。
     pub async fn exchange_code(&self, code: &str) -> AppResult<OAuthToken> {
+        if self.oauth.client_id.starts_with("deveco.") {
+            return self.ide_login("login", code, "").await;
+        }
         let code = code.trim();
         if code.is_empty() {
             return Err(AppError::OauthFailed("授权 code 为空".into()));
@@ -217,6 +285,12 @@ impl AgcClient {
     /// 用 refresh_token 自动续期 access_token。
     /// 华为刷新响应可能不返回新的 refresh_token，此时沿用旧值。
     pub async fn refresh_token(&self, refresh_token: &str) -> AppResult<OAuthToken> {
+        if !yopu_hdc_bridge::deveco::session_matches(&self.oauth.client_id, refresh_token) {
+            return Err(AppError::NotLoggedIn);
+        }
+        if self.oauth.client_id.starts_with("deveco.") {
+            return self.ide_login("refresh", "", refresh_token).await;
+        }
         let refresh_token = refresh_token.trim();
         if refresh_token.is_empty() {
             return Err(AppError::NotLoggedIn);
@@ -248,6 +322,7 @@ impl AgcClient {
 pub struct ConnectClient {
     http: reqwest::Client,
     base_url: String,
+    ide: Option<(String, String)>,
     auth: ConnectAuth,
 }
 
@@ -258,9 +333,15 @@ impl ConnectClient {
     pub fn new(http: reqwest::Client, auth: ConnectAuth) -> Self {
         Self {
             http,
+            ide: None,
             base_url: AGC_BASE_URL.to_string(),
             auth,
         }
+    }
+
+    pub fn with_ide(mut self, client: String, ticket: String) -> Self {
+        self.ide = Some((client, ticket));
+        self
     }
 
     fn apply_auth(&self, req: reqwest::RequestBuilder, path: &str) -> reqwest::RequestBuilder {
@@ -307,6 +388,11 @@ impl ConnectClient {
                 .await?;
             let id = unique_id(&teams, "teams", "id", None)?;
             if let ConnectAuth::OAuth { team_id, .. } = &mut self.auth {
+                if self.ide.is_some() {
+                    let binding = format!("ide:{id}:{bundle}");
+                    *team_id = Some(id);
+                    return Ok(binding);
+                }
                 *team_id = Some(id);
             }
         }
@@ -338,6 +424,21 @@ impl ConnectClient {
         path: &str,
         body: Option<&Value>,
     ) -> AppResult<Value> {
+        if let Some((client, ticket)) = &self.ide {
+            let ConnectAuth::OAuth {
+                access_token,
+                team_id,
+            } = &self.auth
+            else {
+                return Err(AppError::NotLoggedIn);
+            };
+            return ide_execute(
+                &self.http,
+                json!({"client":client,"ticket":ticket,"path":path,
+                "access":access_token,"team":team_id,"body":body.map(Value::to_string)}),
+            )
+            .await;
+        }
         let url = format!("{}{}", self.base_url, path);
         let mut req = self.apply_auth(self.http.request(method, &url), path);
         req = req.header("Accept", "application/json");
@@ -381,15 +482,21 @@ impl ConnectClient {
         if url.trim().is_empty() {
             return Err(AppError::Other(format!("AGC 未返回{label}下载地址")));
         }
-        let resp = self.http.get(url.trim()).send().await?;
+        let resp = self
+            .http
+            .get(url.trim())
+            .send()
+            .await
+            .map_err(|_| AppError::Other(format!("下载{label}失败，请检查网络。")))?;
         let status = resp.status();
         if !status.is_success() {
-            return Err(AppError::Other(format!(
-                "下载{label}失败（HTTP {status}）：{}",
-                truncate(&resp.text().await.unwrap_or_default(), 160)
-            )));
+            return Err(AppError::Other(format!("下载{label}失败（HTTP {status}）")));
         }
-        let bytes = resp.bytes().await?.to_vec();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|_| AppError::Other(format!("下载{label}中断。")))?
+            .to_vec();
         if bytes.is_empty() {
             return Err(AppError::Other(format!("下载{label}内容为空")));
         }
@@ -416,7 +523,17 @@ impl ConnectClient {
     }
 
     /// 查询已注册的调试设备并返回 AGC 设备 ID。
-    pub async fn find_device_id(&self, udid: &str) -> AppResult<String> {
+    pub async fn ensure_device(&self, udid: &str, name: &str) -> AppResult<String> {
+        if let Some(existing) = self.find_device_id(udid).await? {
+            return Ok(existing);
+        }
+        self.register_device(udid, name).await?;
+        self.find_device_id(udid)
+            .await?
+            .ok_or_else(|| AppError::Other("设备已注册但尚未查到，请稍后重试。".into()))
+    }
+
+    async fn find_device_id(&self, udid: &str) -> AppResult<Option<String>> {
         let target = udid.trim();
         let mut from = 0usize;
         for _ in 0..20 {
@@ -425,24 +542,21 @@ impl ConnectClient {
             let list = value
                 .get("deviceList")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| AppError::Other("设备列表无效，未尝试注册。".into()))?;
             let count = list.len();
-            for item in &list {
+            for item in list {
                 if item.get("udid").and_then(Value::as_str) == Some(target) {
                     if let Some(id) = item.get("id").and_then(value_to_id) {
-                        return Ok(id);
+                        return Ok(Some(id));
                     }
                 }
             }
             if count < 100 {
-                break;
+                return Ok(None);
             }
             from += count;
         }
-        Err(AppError::Other(
-            "设备已注册但未在 AGC 设备列表中找到，请稍后重试。".into(),
-        ))
+        Err(AppError::Other("设备列表过长，无法确认是否已注册。".into()))
     }
 
     /// 申请调试证书（certType=1）。返回证书内容与证书 ID。
@@ -724,6 +838,7 @@ mod tests {
             }
         });
         let mut client = ConnectClient {
+            ide: None,
             http: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(5))
@@ -778,6 +893,25 @@ mod tests {
             url_encode("https://example.com/a b"),
             "https%3A%2F%2Fexample.com%2Fa%20b"
         );
+    }
+
+    #[test]
+    fn developer_tool_session_uses_only_the_configured_identity_and_loopback() {
+        assert!(OAuthConfig::new("deveco.", None).is_err());
+        assert!(OAuthConfig::new("deveco.x123", None).is_err());
+        assert!(OAuthConfig::new("deveco.invalid", None).is_err());
+        let config = OAuthConfig::new("deveco.99999999", None).unwrap();
+        assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
+        let client = AgcClient::new(config).unwrap();
+        let url = client.authorize_url_with_state(Some("fresh-state"));
+        let url = url::Url::parse(&url).unwrap();
+        assert_eq!(url.host_str(), Some("cn.devecostudio.huawei.com"));
+        assert_eq!(url.path(), "/console/DevEcoIDE/apply");
+        let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query["code"], "fresh-state");
+        assert_eq!(query["appid"], "99999999");
+        assert_eq!(query["port"], "17840");
+        assert_eq!(query.len(), 3);
     }
 
     #[test]

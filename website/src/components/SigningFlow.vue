@@ -3,81 +3,53 @@ import { computed, ref } from 'vue';
 
 const modes = [
   {
-    id: 'service',
-    tab: 'Service Account',
-    tag: '推荐',
-    hint: '私有密钥 JSON + appId',
-    title: '导入一次密钥，\n之后自动签发。',
-    desc: '在华为开发者联盟创建服务账号并下载私有密钥 JSON，填写项目 appId。有谱助手在本机签发 PS256 JWT，直接调用官方 Connect API。',
-    bullets: [
-      '无需打开浏览器登录',
-      '私钥 JSON 存入系统安全存储',
-      '本地 JWT 直接调用官方 Connect API',
-    ],
-    prepare: 'AGC 服务账号私有密钥 JSON 与项目 appId',
-    stamp: '私钥不离开系统安全存储，JWT 在本机签发',
+    id: 'original', tab: '保留原签名', tag: '自动判断', hint: '已有适用的签名',
+    title: '保留原签名，\n直接安装。',
+    desc: '个人华为账号登录后，助手在本机检查包名、签名信息和目标设备。原签名适用时，直接交给设备安装。',
+    bullets: ['无需申请新证书', '安装时由目标系统最终校验', '不会因安装失败而自动卸载或重试'],
+    prepare: '适用于当前设备的已签名 HAP', stamp: '安装包只发送给你确认的设备',
     nodes: [
-      { where: '本机', title: '服务账号私有密钥 JSON', detail: '包含 key_id、private_key 与 sub_account，导入后只保存在系统安全存储。' },
-      { where: '本机', title: '签发 PS256 JWT', detail: '使用私钥在本地签发有效期 1 小时的 JWT，作为 Bearer 凭据。' },
-      { where: 'AGC', title: '官方 Connect API', detail: '注册目标设备 UDID，申请调试证书与绑定设备的调试 Profile。' },
-      { where: '本机', title: '调试证书 + Profile', detail: '下载并保存在应用数据目录，解析 Profile 的实际到期时间。' },
-      { where: '本机', title: '签名 HAP', detail: '桌面端调用 hap-sign-tool；移动端使用内置纯 Rust 签名核心。' },
-      { where: '目标设备', title: '通过 hdc 安装', detail: '安装完成后记录 Profile 到期日，在到期前提醒续签。' },
+      { where: '华为', title: '登录账号', detail: '在华为页面确认授权。' },
+      { where: '本机', title: '确认应用和设备', detail: '核对安装包和目标设备是否发生变化。' },
+      { where: '本机', title: '检查原签名', detail: '调试包还会检查授权范围和有效期。' },
+      { where: '目标设备', title: '安装并返回结果', detail: '无法确认结果时，先检查设备上的应用。' },
     ],
   },
   {
-    id: 'oauth',
-    tab: 'OAuth 授权码',
-    tag: '自动续期',
-    hint: 'client_id + 浏览器授权',
-    title: '在浏览器里授权，\n回到本机继续。',
-    desc: '填写你自己的 OAuth 应用 client_id，在系统浏览器完成华为账号授权。本机回环回调自动接收授权码并换取 token，到期前自动续期。',
-    bullets: [
-      '浏览器完成授权，工具不经手密码',
-      '默认回环地址自动回跳；仅支持 https 时可手动粘贴授权码',
-      '支持可选 client_secret 与 refresh_token 自动续期',
-    ],
-    prepare: '你在华为开发者联盟创建的 OAuth 应用 client_id',
-    stamp: '登录只在华为官方页面完成，token 存入系统安全存储',
+    id: 'online', tab: '自动签名', tag: '待联调', hint: '账号有团队调试权限',
+    title: '需要签名时，\n助手准备材料。',
+    desc: '助手尝试按包名和设备申请调试授权。未关联市场应用的签发能力仍待平台确认和真机验证，实际结果取决于账号权限和设备配额。',
+    bullets: ['登录后确认开发团队', '私钥在本机生成', '签名和安装完成后记录到期日'],
+    prepare: '华为账号、有权测试的应用和调试设备', stamp: '调试签发待真机验证',
     nodes: [
-      { where: '浏览器', title: '华为官方 OAuth 授权', detail: '在系统浏览器打开授权页，由你确认授权；本工具不接触账号密码。' },
-      { where: '本机', title: '回环回调自动接收', detail: '默认监听 http://127.0.0.1:17840/callback，授权后自动回跳并换取 token。' },
-      { where: '本机', title: '换取并续期 token', detail: 'access_token 到期前用 refresh_token 自动续期；可选提交 client_secret。' },
-      { where: 'AGC', title: '官方 Connect API', detail: '注册目标设备 UDID，申请调试证书与绑定设备的调试 Profile。' },
-      { where: '本机', title: '调试证书 + Profile', detail: '保存在应用数据目录，优先采用 AGC 返回的到期时间。' },
-      { where: '目标设备', title: '签名并通过 hdc 安装', detail: '本机完成签名后安装，记录到期日并在到期前提醒续签。' },
+      { where: '华为', title: '确认授权', detail: '核对开发团队和调试权限。' },
+      { where: '本机', title: '准备材料', detail: '查找可复用的材料，按需向华为申请调试授权。' },
+      { where: '本机', title: '签名', detail: '使用内置签名工具处理安装包。' },
+      { where: '目标设备', title: '安装', detail: '确认安装结果，再记录续签信息。' },
     ],
   },
   {
-    id: 'imported',
-    tab: '导入本地材料',
-    tag: '离线',
-    hint: 'p12 / p7b 离线签名',
-    title: '不登录、不联网，\n用本地材料签名。',
-    desc: '当你已经用 DevEco Studio 生成过调试签名材料，或登录与 AGC 接口暂时不可用时，直接导入本地材料离线签名。',
-    bullets: [
-      '登录或 AGC 接口不可用时仍可离线签名',
-      '桌面端与移动端都支持导入',
-      'Profile 到期后需重新导入新的 .p7b',
-    ],
-    prepare: 'DevEco 生成的 .p12 / .p7b；桌面端另需 .cer 与 keyAlias',
-    stamp: '移动端内置 Rust 核心支持 HAP v1 / v2 / v3，已通过官方 verify-app 校验',
+    id: 'imported', tab: '使用已有材料', tag: '开发者', hint: '兼容已有调试项目',
+    title: '登录后，\n沿用已有材料。',
+    desc: '如果已有 DevEco 生成的证书与调试授权，可在设置的开发者选项中导入。导入不会替代个人华为登录。',
+    bullets: ['检查密钥和证书是否匹配', '核对调试授权有效期', '过期后需要重新导入'],
+    prepare: '已有调试签名材料', stamp: '导入前请核对应用和设备',
     nodes: [
-      { where: '本地文件', title: 'DevEco 生成的签名材料', detail: '提前在 DevEco Studio 完成一次自动签名，取得 .p12、.p7b 等文件。' },
-      { where: '本机', title: '导入并解析', detail: '桌面端口令存入系统钥匙串；移动端只在本机解析，不保存明文口令。' },
-      { where: '本机', title: '离线签名 HAP', detail: '桌面端调用 hap-sign-tool；移动端由内置纯 Rust 签名核心完成 v1 / v2 / v3 签名。' },
-      { where: '目标设备', title: '通过 hdc 安装', detail: '无需登录华为账号，直接安装到目标设备并解析 Profile 到期时间。' },
+      { where: '华为', title: '登录账号', detail: '通过华为授权页面完成登录。' },
+      { where: '本机', title: '导入并检查', detail: '检查证书与调试授权是否匹配。' },
+      { where: '本机', title: '签名', detail: '桌面导入方式仍需要外部签名工具。' },
+      { where: '目标设备', title: '安装', detail: '由设备检查签名和安装条件。' },
     ],
   },
 ];
 
-const activeId = ref('service');
+const activeId = ref('original');
 const activeMode = computed(() => modes.find((mode) => mode.id === activeId.value) ?? modes[0]);
 
 const principles = [
   {
     title: '不内置任何凭证',
-    body: '当前版本不内置、不共享维护者的 client_id、私钥或证书，全部使用你自己的账号配置。',
+    body: '账号授权由你确认，发行包不应包含共享私钥或个人凭据。',
   },
   {
     title: '材料只留在本机',
@@ -96,7 +68,7 @@ const principles = [
 
 <template>
   <div class="signing-flow">
-    <div class="mode-tabs" role="group" aria-label="选择签名认证方式">
+    <div class="mode-tabs" role="group" aria-label="查看签名处理流程">
       <button
         v-for="mode in modes"
         :key="mode.id"

@@ -5,7 +5,7 @@
 const path = require('node:path')
 const fsNode = require('node:fs')
 const ts = require(require.resolve('typescript', { paths: [path.resolve('apps/desktop')] }))
-global.canIUse = () => true
+globalThis.canIUse = () => true
 const serviceDir = 'apps/harmony/entry/src/main/ets/services/'
 const load = name => ts.transpileModule(fsNode.readFileSync(serviceDir + name + '.ets', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
@@ -65,6 +65,10 @@ function makeFixture(opts) {
     writeSync: (p, b) => files.set(p, Buffer.from(b).toString()), closeSync: () => {}
   }
   const transport = {
+    installRoute: async () => 'sign',
+    verifyProfile: async (key, cert, profile) => {
+      if (!files.has(key) || !files.has(cert) || !files.has(profile)) throw Error('missing imported materials')
+    },
     oauthStop: () => {}, profileExpiry: async p => { const w = opts.profileError; if (w) throw Error(w); return opts.expiredProfile ? Math.floor(Date.now() / 1000) - 10 : future },
     importP12: async (p, pw, k, c) => {
       if (pw === 'bad') throw Error('wrong password')
@@ -99,6 +103,9 @@ function makeFixture(opts) {
   }
   function bind(auth) {
     auth.prefs = prefs
+    // Existing material-lifecycle tests isolate issuer identity from personal sign-in.
+    // The login tests below use the real gate including negative cases.
+    if (!opts.realSession) auth.requireHuaweiSession = async () => 'fixture-personal-session'
     Object.assign(auth, {
       clearAsset: async () => {}, ensureToken: async () => auth.token,
       isServiceAccountConfigured: async () => true,
@@ -123,7 +130,7 @@ function makeFixture(opts) {
     })
   }
   function login(auth, id) {
-    Object.assign(auth, { authMode: mode === 'oauth' ? 'oauth' : 'service_account', saKeyId: id, saSubAccount: id, clientId: 'one-client', appId: opts.appId !== undefined ? opts.appId : (mode === 'oauth' ? 'same-app' : 'app-' + id), token: { accessToken: 'mock-' + id, expiresAt: future } })
+    Object.assign(auth, { authMode: mode === 'oauth' ? 'oauth' : 'service_account', saKeyId: id, saSubAccount: id, clientId: 'one-client', appId: opts.appId !== undefined ? opts.appId : (mode === 'oauth' ? 'same-app' : 'app-' + id), token: { accessToken: 'mock-' + id, refreshToken: '', expiresAt: future } })
   }
   const auth = new authApi.AuthService(ctx, transport)
   const svc = new api.SigningService(ctx, transport, auth)
@@ -190,6 +197,56 @@ async function pickScenario(order, cancelSlot) {
     await f.svc.ensureMaterials('phone',bundle,'D1',()=>{})
     check(queries.length===2 && queries[1].includes('packageName='+bundle+'&packageTypes=7') && f.meta.signing_cache_appid===id && !f.auth.getAppId(), '免填 ID 完成模拟申请且隔离服务账号配置 ' + bundle)
   }
+  {
+    const f = makeFixture({mode:'oauth',appId:'',realSession:true})
+    const bundle = 'com.example.unregistered'
+    f.auth.clientId = 'deveco.99999999'
+    check(f.auth.authorizeUrl('nonce').endsWith('?port=17840&appid=99999999&code=nonce'), '开发工具登录保留完整标识和本次随机值')
+    f.auth.token.refreshToken = 'ide:deveco.99999999:77:a.b.c'
+    const send = f.auth.agcSend
+    const calls = []
+    f.auth.agcSend = async (m,path,body) => {
+      calls.push(path)
+      if (path.endsWith('/user-team-list')) return '{"teams":[{"id":"88"}]}'
+      if (path.endsWith('/provision')) check(JSON.parse(body).appId === 'ide:88:' + bundle, '未关联包仅使用团队和包名作为本地绑定')
+      return send(m,path,body)
+    }
+    await f.auth.resolveSigningApp(bundle)
+    await f.svc.ensureMaterials('phone',bundle,'D1',()=>{})
+    check(calls.some(s=>s.endsWith('/provision')) && !calls.some(s=>s.includes('appid-list')) &&
+      f.meta.signing_cache_appid === 'ide:88:' + bundle,'开发工具模式无需创建或查询已注册应用')
+    f.auth.clientId = 'different-client'
+    check(!f.auth.hasHuaweiSession(), '切回平台 OAuth 时拒绝继续使用开发工具会话')
+  }
+  {
+    const f = makeFixture({mode:'oauth',appId:'',realSession:true})
+    f.auth.clientId = 'deveco.1007'
+    f.auth.token.refreshToken = 'ide:deveco.1007:77:a.b.c'
+    let team = '88', signs = 0, installs = 0
+    const send = f.auth.agcSend
+    f.auth.agcSend = async (m,p,body) => p.endsWith('/user-team-list')
+      ? JSON.stringify({teams:[{id:team}]}) : send(m,p,body)
+    f.transport.signHap = async () => { signs++ }
+    f.transport.install = async () => { installs++; return 'ok' }
+    const first = await f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online')
+    const session = await f.auth.requireHuaweiSession()
+    f.auth.token = {...f.auth.token,accessToken:'new',refreshToken:'ide:deveco.1007:77:new.b.c'}
+    check(await f.auth.requireHuaweiSession() !== session, '重新登录后必须更换操作会话')
+    const renew = () => f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online',
+      first.deviceId,first.bundleName,undefined,first.inputSha256,first.sourceBinding)
+    f.svc.invalidateProfile()
+    await renew()
+    const count = path => f.opt.calls.filter(c => c.endsWith(path)).length
+    check(count('/cert')===1 && count('/provision')===2 && signs===2 && installs===2,
+      '同一开发者重新登录后续签复用证书并申请新 Profile')
+    team = '89'
+    await rejects(renew(),/账号与安装记录不一致/,'更换团队后拒绝续签')
+    team = '88'
+    f.auth.token.refreshToken = 'ide:deveco.1007:78:d.e.f'
+    await rejects(renew(),/账号与安装记录不一致/,'更换开发者后拒绝续签')
+    check(count('/cert')===1 && count('/provision')===2 && signs===2 && installs===2,
+      '更换团队或开发者时不再申请材料或执行签装')
+  }
   for (const [teams,apps] of [[[],[]],[[{id:'1'},{id:'2'}],[]],[[{id:'1'}],[]],[[{id:'1'}],[{key:'other',value:'99'}]]]) {
     const f = makeFixture({mode:'oauth',appId:'999'})
     let writes = 0
@@ -199,6 +256,34 @@ async function pickScenario(order, cancelSlot) {
     }
     await rejects(f.auth.resolveSigningApp('com.linksc.cadenza'), /团队|匹配/, '授权不明确')
     check(writes===0, '无权或错包时不注册设备、不申请证书')
+  }
+  // Exercise the real single install entry, including the original-signature path.
+  for (const scenario of ['direct', 'logout', 'service-only', 'file-change', 'device-change', 'cancel']) {
+    const f = makeFixture({mode: scenario === 'service-only' ? 'service_account' : 'oauth', realSession: true})
+    let installs = 0, signs = 0, stopped = false
+    if (scenario === 'logout') f.auth.token = null
+    f.transport.installRoute = async () => {
+      if (scenario === 'file-change') f.files.set('/input.hap', 'different')
+      if (scenario === 'device-change') f.transport.udid = async () => 'D2'
+      if (scenario === 'cancel') stopped = true
+      return 'original'
+    }
+    f.transport.signHap = async () => { signs++; return 'signed' }
+    f.transport.install = async () => { installs++; return 'ok' }
+    const task = f.svc.signAndInstall('phone','model','/input.hap','app.hap',()=>{},'online','','',()=>stopped)
+    if (scenario === 'direct') await task
+    else await rejects(task, /登录|变化|CANCELLED|原包|安装包/, scenario)
+    check(installs === Number(scenario === 'direct') && signs === 0 && f.opt.calls.length === 0,
+      '原签名路径 ' + scenario + ' 不改包、不发证、仅在确认后发送')
+  }
+  {
+    const f = makeFixture()
+    const generate = f.transport.generateKeypair
+    f.transport.generateKeypair = async () => { throw Error('synthetic local failure') }
+    await rejects(f.get(), /synthetic local failure/, '发证前本地生成失败')
+    f.transport.generateKeypair = generate
+    await f.get()
+    check(f.opt.calls.filter(p => p.endsWith('/cert')).length === 1, '本地准备失败可重试，只有一次发证请求')
   }
   // P0-1：选材会话隔离
   for (const order of [['p12', 'p7b'], ['p7b', 'p12']]) {
@@ -524,7 +609,7 @@ async function pickScenario(order, cancelSlot) {
   {
     const f=makeFixture({mode:'oauth'});Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
     const before=await f.svc.historySourceBinding(false);
-    f.auth.token={accessToken:'other-synthetic-token',expiresAt:future};Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
+    f.auth.token={accessToken:'other-synthetic-token',refreshToken:'',expiresAt:future};Object.assign(f.auth,{teamOwner:f.auth.principalId(),teamId:'123',resolvedApp:'same-app'});
     check(await f.svc.historySourceBinding(false)===before,'已确认同一团队的OAuth新会话保持稳定历史绑定，不以令牌/会话为记录身份');
     f.auth.teamId='456';check(await f.svc.historySourceBinding(false)!==before,'不同已确认团队产生不同历史绑定');
   }

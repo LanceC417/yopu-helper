@@ -429,6 +429,7 @@ fn keytool_missing_error() -> AppError {
 pub struct ImportedKeyCheck {
     /// 公钥 SHA-256（十六进制），用于版本元数据绑定同一密钥关系。
     pub public_key_sha256: String,
+    pub leaf_der: Vec<u8>,
     /// 所选证书有效期结束（Unix 秒）。
     pub not_after: i64,
     /// 签发者与主体是否相同（自签证书为 true，仅信息性）。
@@ -554,25 +555,19 @@ pub fn verify_imported_keystore(
     }
     // 条目证书与所选证书分别导出/读取为 DER，比较公钥字节。
     let entry_der = export_entry_cert_der(keystore, alias, password)?;
-    let entry_spki = cert_spki(&entry_der).ok_or_else(|| {
-        AppError::Other(
-            "密钥库条目证书解析失败，请确认密钥库由 hap-sign-tool / DevEco 生成。".into(),
-        )
-    })?;
-    verify_certificate(cert, entry_spki)
+    let entry_spki = yopu_hdc_bridge::portable_verify::certificate_spki(&entry_der)
+        .map_err(|_| AppError::Other("密钥库条目证书解析失败。".into()))?;
+    verify_certificate(cert, &entry_spki)
 }
 
 fn verify_certificate(cert: &Path, entry_spki: &[u8]) -> AppResult<ImportedKeyCheck> {
-    let user_der = read_cert_der(cert)?;
+    let user_der = yopu_hdc_bridge::portable_verify::select_development_certificate(
+        &std::fs::read(cert)?, &sha256_hex(entry_spki),
+    ).map_err(|_| AppError::Other("证书与私钥不匹配，或证书链无法唯一确定签名证书。".into()))?;
     let user_spki = cert_spki(&user_der).ok_or_else(|| {
         AppError::Other("证书文件无法解析，请选择 DevEco 导出的 .cer 文件。".into())
     })?;
-    if entry_spki != user_spki {
-        return Err(AppError::Other(
-            "证书与私钥不匹配：所选 .cer 的公钥与密钥库中该别名的私钥不是同一对。请检查是否选错了文件；已有材料未被改动。"
-                .into(),
-        ));
-    }
+    // Selection compared full SPKI. Keep hashing its content here for legacy metadata compatibility.
     let (not_before, not_after) = cert_validity(&user_der).ok_or_else(|| {
         AppError::Other("证书有效期解析失败，请选择 DevEco 导出的 .cer 文件。".into())
     })?;
@@ -596,6 +591,7 @@ fn verify_certificate(cert: &Path, entry_spki: &[u8]) -> AppResult<ImportedKeyCh
     hasher.update(user_spki);
     let public_key_sha256 = format!("{:x}", hasher.finalize());
     Ok(ImportedKeyCheck {
+        leaf_der: user_der,
         public_key_sha256,
         not_after,
         self_signed,
@@ -706,13 +702,6 @@ pub fn cert_not_after_der(raw: &[u8]) -> AppResult<i64> {
 }
 
 /// PEM 解 base64 / DER 直读；外层必须是 ASN.1 SEQUENCE，否则视为不可解析。
-/// 读取 .cer 文件：PEM（含 BEGIN CERTIFICATE）解 base64，否则按 DER 直接读取；
-/// 外层必须是 ASN.1 SEQUENCE，否则视为不可解析。
-fn read_cert_der(cert: &Path) -> AppResult<Vec<u8>> {
-    let raw = std::fs::read(cert)?;
-    cert_bytes_to_der(&raw)
-}
-
 fn cert_bytes_to_der(raw: &[u8]) -> AppResult<Vec<u8>> {
     let text = String::from_utf8_lossy(raw);
     let der = if text.contains("BEGIN CERTIFICATE") {

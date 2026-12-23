@@ -37,7 +37,20 @@ class HelperViewModel : ViewModel() {
             target.target == confirmed
     }
 
-    fun confirmDevice(input: String, found: DeviceInfo) {
+    private var confirmedDeviceDigest = ""
+
+    fun canPickPackage(signedIn: Boolean): Boolean =
+        signedIn && isAddressConfirmed() && confirmedDeviceDigest.isNotEmpty()
+
+    fun matchesDevice(digest: String): Boolean =
+        canPickPackage(true) && digest == confirmedDeviceDigest
+
+    fun confirmDevice(input: String, found: DeviceInfo, digest: String = "") {
+        if (digest.isEmpty() || digest != confirmedDeviceDigest) {
+            hapFileState.value = null
+            hapInfoState.value = null
+        }
+        confirmedDeviceDigest = digest
         deviceState.value = found
         confirmedAddressState.value = input.trim()
         installedState.value = false
@@ -55,6 +68,9 @@ class HelperViewModel : ViewModel() {
 
     /** 重连失败清目标：旧 device/confirmed 一并清空，避免脏目标可安装。 */
     fun clearTarget() {
+        confirmedDeviceDigest = ""
+        hapFileState.value = null
+        hapInfoState.value = null
         deviceState.value = null
         confirmedAddressState.value = ""
         installedState.value = false

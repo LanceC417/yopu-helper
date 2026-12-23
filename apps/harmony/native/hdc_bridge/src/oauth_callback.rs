@@ -95,6 +95,10 @@ fn handle_request(
     shared: &Arc<Mutex<CallbackState>>,
 ) -> Option<Result<String, String>> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let state = shared.lock().ok()?.expected_state.clone();
+    if let Some(nonce) = state.strip_prefix("ide:") {
+        return ide_callback(stream, nonce);
+    }
     let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).unwrap_or(0);
     let request = String::from_utf8_lossy(&buf[..n]);
@@ -147,11 +151,11 @@ fn handle_request(
     }
     match code.filter(|c| !c.trim().is_empty()) {
         Some(c) => {
-            write_response(
-                stream,
-                "200 OK",
-                &page("登录授权完成", "可以关闭此页面并返回有谱助手。"),
-            );
+            if cfg!(any(target_env = "ohos", target_os = "android")) {
+                write_response(stream, "200 OK", &return_page(true));
+            } else {
+                write_response(stream, "200 OK", &page("登录授权完成", "可以关闭此页面并返回有谱助手。"));
+            }
             Some(Ok(c))
         }
         None => {
@@ -165,10 +169,134 @@ fn handle_request(
     }
 }
 
+/// DevEco can submit a form POST instead of an OAuth query. Ignore unrelated
+/// local requests. Only a matching challenge can complete or cancel this login.
+pub fn ide_callback(stream: &mut TcpStream, nonce: &str) -> Option<Result<String, String>> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut data = Vec::new();
+    let mut buf = [0; 2048];
+    let (start, len, query, embedded) = loop {
+        if data.len() > 16384 || Instant::now() >= deadline {
+            return None;
+        }
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        data.extend_from_slice(&buf[..n]);
+        let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let mut lines = std::str::from_utf8(&data[..end]).ok()?.lines();
+        let mut first = lines.next()?.split_whitespace();
+        let method = first.next()?;
+        let target = first.next()?;
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if !matches!(method, "GET" | "POST") || path != "/callback" {
+            return None;
+        }
+        let port = stream.local_addr().ok()?.port();
+        let mut host = None;
+        let mut size = None;
+        let mut embedded = false;
+        for line in lines {
+            let (key, val) = line.split_once(':')?;
+            match key.to_ascii_lowercase().as_str() {
+                "sec-fetch-dest" => embedded = matches!(val.trim(), "frame" | "iframe" | "empty"),
+                "host" if host.is_none() => host = Some(val.trim()),
+                "content-length" if size.is_none() => {
+                    size = Some(val.trim().parse::<usize>().ok()?)
+                }
+                "host" | "content-length" | "transfer-encoding" => return None,
+                _ => {}
+            }
+        }
+        let host = host?;
+        if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
+            return None;
+        }
+        let len = size.unwrap_or(0);
+        if len > 8192 || (len != 0 && method != "POST") {
+            return None;
+        }
+        break (end + 4, len, query.to_owned(), embedded);
+    };
+    while data.len() < start + len {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    let raw = if len > 0 {
+        std::str::from_utf8(&data[start..start + len]).ok()?
+    } else {
+        &query
+    };
+    let mut params = std::collections::HashMap::new();
+    for pair in raw.split('&') {
+        let (k, v) = pair.split_once('=')?;
+        if params.insert(url_decode(k), url_decode(v)).is_some() {
+            return None;
+        }
+    }
+    let get = |key: &str| params.get(key).map(String::as_str).unwrap_or("");
+    if nonce.len() < 32 || get("code") != nonce {
+        write_response(stream, "400 Bad Request", "Invalid login state");
+        return None;
+    }
+    let result = if matches!(get("quit"), "true" | "quit" | "access_denied") {
+        Err("已取消华为登录。".to_owned())
+    } else if get("siteId") != "1" {
+        Err("此开发工具登录通道目前仅支持中国大陆账号。".to_owned())
+    } else if get("tempToken").is_empty() || get("tempToken").chars().any(char::is_control) {
+        Err("华为登录回调无效。".to_owned())
+    } else {
+        Ok(get("tempToken").to_owned())
+    };
+    if cfg!(any(target_env = "ohos", target_os = "android")) && !embedded {
+        write_response(stream, "200 OK", &return_page(result.is_ok()));
+    } else {
+        // The Huawei authorization page expects its own result URL inside a frame.
+        let _ = stream.write_all(ide_redirect(result.is_ok()).as_bytes());
+        let _ = stream.flush();
+    }
+    Some(result)
+}
+
+fn ide_redirect(success: bool) -> String {
+    let route = if success { "loginSuccess" } else { "loginFailed" };
+    format!("HTTP/1.1 302 Found\r\nLocation: https://cn.devecostudio.huawei.com/console/DevEcoIDE/{route}\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+// A deep link only brings the existing ability forward. Never put the nonce,
+// token, user or authorization result in a URI or accept one from a Want.
+fn return_page(success: bool) -> String {
+    let (title, detail) = if success {
+        ("华为账号已授权", "正在返回有谱助手完成登录。若未自动跳转，请点下方按钮。")
+    } else {
+        ("华为授权未完成", "请返回有谱助手查看详情或重新登录。")
+    };
+    page(title, detail).replace("</main>", r#"<a id="back" href="yopuhelper://auth/return" style="display:inline-block;padding:13px 32px;border-radius:28px;background:#176342;color:white;text-decoration:none">返回有谱助手</a></main>
+<script>
+if (window.top === window.self) {
+  try { history.replaceState(null, '', '/callback'); } catch (_) {}
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) window.close();
+  });
+  location.replace(document.getElementById('back').href);
+}
+</script>"#)
+}
+
 fn write_response(stream: &mut TcpStream, status: &str, body: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
+         Content-Length: {}\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
         body.len(),
         body
     );
@@ -258,5 +386,61 @@ pub fn stop() {
                 state.cancelled = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ide_tests {
+    use super::*;
+
+    #[test]
+    fn browser_result_and_return_link_are_independent_from_credentials() {
+        for ok in [true, false] {
+            let page = return_page(ok);
+            assert_eq!(page.contains("华为账号已授权"), ok);
+            assert!(page.contains("href=\"yopuhelper://auth/return\""));
+            assert!(!page.contains("tempToken") && !page.contains("code="));
+            let reply = ide_redirect(ok);
+            assert!(reply.starts_with("HTTP/1.1 302 Found\r\nLocation: https://cn.devecostudio.huawei.com/console/DevEcoIDE/"));
+            assert_eq!(reply.contains("loginSuccess"), ok);
+            assert_eq!(reply.contains("loginFailed"), !ok);
+            assert!(reply.contains("Referrer-Policy: no-referrer"));
+        }
+    }
+
+    #[test]
+    fn fragmented_callback_requires_host_code_site_and_unique_fields() {
+        let nonce = "a".repeat(32);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let submit = |body: &str, host: &str| {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            let request = format!(
+                "POST /callback HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let writer = thread::spawn(move || {
+                let n = request.len() - 2;
+                client.write_all(&request.as_bytes()[..n]).unwrap();
+                thread::sleep(Duration::from_millis(5));
+                let _ = client.write_all(&request.as_bytes()[n..]);
+            });
+            let result = ide_callback(&mut server, &nonce);
+            writer.join().unwrap();
+            result
+        };
+        let host = addr.to_string();
+        let body = format!("code={nonce}&siteId=1&tempToken=a%2Bb");
+        assert!(submit(&body, "remote.invalid").is_none());
+        assert!(submit(&body.replace(&nonce, "wrong"), &host).is_none());
+        assert!(submit(&format!("{body}&code={nonce}"), &host).is_none());
+        assert!(submit(&body.replace("siteId=1", "siteId=2"), &host)
+            .unwrap()
+            .is_err());
+        assert!(submit(&format!("code={nonce}&quit=true"), &host)
+            .unwrap()
+            .is_err());
+        assert_eq!(submit(&body, &host).unwrap().unwrap(), "a+b");
     }
 }

@@ -44,11 +44,13 @@ const compiledPage = ts.transpileModule('class Page {\n' + extracted + '\n}', {
 }).outputText
 function setupPage(f) {
   const s = f.services()[1]
-  const Page = new Function('SigningService', 'cleanupStaleImports', 'resolveInstallTarget',
-    compiledPage + '\nreturn Page')(s.SigningService, () => {}, () => ({ ok: true, target: 'mock' }))
-  Object.assign(f.meta, { auth_mode: 'service_account', service_account_key_id: 'A',
+  const Page = new Function('sha256Hex', 'SigningService', 'cleanupStaleImports', 'resolveInstallTarget',
+    compiledPage + '\nreturn Page')(f.services()[0].sha256Hex, s.SigningService, () => {}, () => ({ ok: true, target: 'mock' }))
+  Object.assign(f.meta, { auth_mode: 'service_account', oauth_client_id: 'synthetic-client', service_account_key_id: 'A',
     service_account_sub_account: 'A', agc_app_id: 'app-A' })
   const auth = f.restart().auth
+  // Storage recovery is exercised with an independent, previously confirmed login and device.
+  auth.hasHuaweiSession = () => auth.isStorageReady() && auth.getClientId() !== ''
   auth.loadAsset = async alias => alias === 'yopu_huawei_service_account' ? JSON.stringify({ key_id: 'A', sub_account: 'A', private_key: 'mock' }) : ''
   auth.loadStoredTokenStrict = async () => null
   const p = new Page()
@@ -59,7 +61,7 @@ function setupPage(f) {
   Object.assign(p, { ctx: { filesDir: '/mock' }, auth, transport: f.transport, signing: null,
     storageReady: false, storageError: '', storageCleanupDone: false, strings: () => strings,
     errorText: (e, fb) => e && e.message ? e.message : fb, hapPath: '/mock/demo.hap', hapName: 'demo.hap',
-    connectedModel: 'phone', address: 'phone', connectedEndpoint: '', locale: 'zh', busy: false,
+    confirmedIdentity: f.services()[0].sha256Hex('D1'), loggedIn: false, connectedModel: 'phone', address: 'phone', connectedEndpoint: '', locale: 'zh', busy: false,
     accountBusy: false, signingSource: '', renewalSource: '', signingReady: false, importedReady: false,
     renewalStatus: 'none', renewalDays: 0, profileExpiresAt: 0, installed: false, error: '', message: '',
     settings: false, handleSigningLog() {}, log() {}, goSettings() { this.settings = true } })
@@ -111,7 +113,7 @@ async function loginAvailability() {
   const p = await openPage(makeFixture())
   p.auth.getClientId = () => ''
   p.refreshSigningState()
-  check(p.storageReady && !p.huaweiLoginAvailable, '缺少登录配置时能继续使用本地签名')
+  check(p.storageReady && !p.huaweiLoginAvailable && !p.signingUsable(), '缺少登录配置时保留本地材料但禁止安装')
   p.bundledClientId = () => 'public-test-id'
   p.refreshSigningState()
   check(p.storageReady && p.huaweiLoginAvailable, '已配置公开客户端时允许登录')
@@ -245,7 +247,7 @@ async function expiredMaterialAtUse() {
   check(p.signingSource === 'imported' && p.renewalStatus === 'expired' && p.signingUsable() === false &&
     p.signingReady === true, '导入材料在冷启动时到期：页面识别过期并禁用普通签装', { status: p.renewalStatus, usable: p.signingUsable() })
   await p.signAndInstall()
-  check(obs.signs === 0 && obs.installs === 0 && p.settings === true && p.error.includes('重新导入'),
+  check(obs.signs === 0 && obs.installs === 0 && p.error.includes('重新导入'),
     '过期导入材料页面不调用 transport 并引导设置重新导入', { signs: obs.signs, installs: obs.installs, settings: p.settings, error: p.error })
   const err = await rejects(p.signing.signAndInstall('phone', 'com.example.demo', '/mock/demo.hap', 'demo.hap', () => {}, 'imported'), /过期|有效期|重新导入/, '服务到期边界')
   check(obs.signs === 0 && obs.installs === 0 && /重新导入/.test(err.message),

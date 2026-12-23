@@ -166,6 +166,11 @@ fn der(input: &[u8], label: &str) -> Result<Vec<u8>, String> {
         Ok(input.to_vec())
     }
 }
+/// Complete DER SubjectPublicKeyInfo, including its SEQUENCE tag and length.
+pub fn certificate_spki(raw: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(certificate(raw)?.public_key().raw.to_vec())
+}
+
 fn certificate(raw: &[u8]) -> Result<X509Certificate<'_>, String> {
     // Check outer DER separately so trailing bytes and BER length tricks fail.
     one(raw, 0x30)?;
@@ -772,7 +777,7 @@ impl<'de> Deserialize<'de> for Unique {
         d.deserialize_any(V)
     }
 }
-fn unique_json(raw: &[u8]) -> Result<Value, String> {
+pub(crate) fn unique_json(raw: &[u8]) -> Result<Value, String> {
     serde_json::from_slice::<Unique>(raw)
         .map(|x| x.0)
         .map_err(|_| err("invalid or ambiguous Profile JSON"))

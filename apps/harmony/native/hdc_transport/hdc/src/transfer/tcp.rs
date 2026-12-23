@@ -5,7 +5,7 @@ use hdc_protocol::serializer::{HEAD_SIZE, unpack_payload_head, unpack_payload_pr
 use hdc_protocol::config::HdcCommand;
 use std::io::{self, Error, ErrorKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, tcp::{OwnedReadHalf, OwnedWriteHalf}};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 /// Read an exact number of bytes from the TCP stream.
 pub async fn read_frame(rd: &mut OwnedReadHalf, expected_size: usize) -> io::Result<Vec<u8>> {
@@ -60,6 +60,8 @@ pub async fn unpack_task_message(rd: &mut OwnedReadHalf) -> io::Result<TaskMessa
 }
 
 /// Read a channel message (4-byte length prefix + payload).
+// Upstream framing helper retained for compatibility; server uses its channel implementation.
+#[allow(dead_code)]
 pub async fn recv_channel_message(rd: &mut OwnedReadHalf) -> io::Result<Vec<u8>> {
     let data = read_frame(rd, 4).await?;
     let expected_size = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
@@ -67,6 +69,8 @@ pub async fn recv_channel_message(rd: &mut OwnedReadHalf) -> io::Result<Vec<u8>>
 }
 
 /// Write a channel message (4-byte length prefix + payload).
+// Upstream framing helper retained for compatibility; server uses its channel implementation.
+#[allow(dead_code)]
 pub async fn send_channel_message(wr: &mut OwnedWriteHalf, data: &[u8]) -> io::Result<()> {
     let len_bytes = (data.len() as u32).to_be_bytes();
     wr.write_all(&len_bytes).await?;

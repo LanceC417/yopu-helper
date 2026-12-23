@@ -138,6 +138,13 @@ fun YopuApp() {
                         localeMode = value
                         prefs.edit().putString("locale_mode", value).apply()
                     },
+                    onSignOut = {
+                        vm.connectSeq++
+                        vm.clearTarget()
+                        vm.addressState.value = ""
+                        vm.messageState.value = null
+                        vm.errorState.value = null
+                    },
                     onBack = { showSettings = false },
                 )
             } else {

@@ -60,6 +60,9 @@ private class FakeCrypto(
         return CandidateProfileProof(expiryValue, expiryValue + 1000, hash, "1".repeat(64))
     }
 
+    override suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String) {
+        check(File(profilePath).isFile)
+    }
     override suspend fun verifyMaterial(keyPath: String, certPath: String) {
         verifyCalls.add(keyPath to certPath)
         verifyHandler(keyPath, certPath)

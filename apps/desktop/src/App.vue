@@ -64,6 +64,8 @@ const signing = ref<SigningMaterial | null>(null);
 
 const oauthClientId = ref("");
 const oauthRedirectUri = ref("");
+const ideLogin = ref(false);
+const ideLoginNotice = computed(() => ui("华为授权页可能显示 DevEco Studio。登录后，有谱助手会在本机保存授权，用于申请和续签调试签名。", "Huawei may show DevEco Studio. Yopu Helper stores this session on this device to request and renew debug signatures."));
 const oauthConfigured = ref(false);
 const oauthSource = ref<OAuthConfigView["source"]>("unset");
 const oauthWaiting = ref(false);
@@ -83,6 +85,7 @@ const serviceAccountMessage = ref("");
 
 const hap = ref<HapInfo | null>(null);
 interface RecentInstall {
+  accountBinding?: string;
   file: HapInfo;
   deviceId: string;
   model: string;
@@ -173,8 +176,10 @@ function t(key: string, params?: Record<string, string | number>): string {
 }
 
 const ui = (zh: string, en: string) => locale.value === "zh" ? zh : en;
-const authorized = computed(() => signingSource.value === "imported" || serviceAccountActive.value || loggedIn.value);
+const authorized = computed(() => authMode.value === "oauth" && loggedIn.value);
 const changeDevice = ref(false);
+const packageReady = computed(() => authorized.value && !!device.value?.udid && !changeDevice.value);
+const confirmLogout = ref(false);
 function home() {
   view.value = "main";
   error.value = "";
@@ -303,8 +308,10 @@ async function restoreSavedImported() {
   // 失败时 run 已展示后端错误，当前在线 signing/renewal 与候选保持原样。
 }
 
+const developerOptions = ref(false);
 function openSettings(section?: "oauth" | "import") {
   error.value = "";
+  developerOptions.value = Boolean(section);
   view.value = "settings";
   void nextTick(() => {
     if (section) {
@@ -398,7 +405,8 @@ function selectDevice(d: DeviceInfo) {
   changeDevice.value = false;
   awaitingDeviceChoice = false;
   deviceNotice.value = "";
-  if (device.value && device.value.target !== d.target) {
+  if (device.value && (device.value.target !== d.target || device.value.udid !== d.udid)) {
+    hap.value = null;
     signing.value = null;
     installMessage.value = "";
     progress.value = null;
@@ -411,12 +419,16 @@ let discovering = false;
 // 必须由用户重新点击选择或经无线连接成功明确指定；等待期间始终无安装目标。
 let awaitingDeviceChoice = false;
 function invalidateDeviceTarget() {
+  changeDevice.value = false;
+  hap.value = null;
+  confirmLogout.value = false;
   device.value = null;
   signing.value = null;
   installMessage.value = "";
   progress.value = null;
 }
 function applyDevices(list: DeviceInfo[]) {
+  if (!authorized.value || busy.value) return;
   devices.value = list;
   if (awaitingDeviceChoice) {
     device.value = null;
@@ -432,7 +444,7 @@ function applyDevices(list: DeviceInfo[]) {
     return;
   }
   const matched = current
-    ? list.find((item) => item.target === current.target)
+    ? list.find((item) => item.target === current.target && item.udid === current.udid)
     : undefined;
   if (current && !matched) {
     // 当前设备已断开：立即撤销安装资格，但不静默换成列表中的另一台设备。
@@ -445,16 +457,20 @@ function applyDevices(list: DeviceInfo[]) {
 }
 
 async function refreshDevices(options: { silent?: boolean } = {}) {
-  if (discovering) return;
+  if (!authorized.value || discovering) return;
   discovering = true;
   try {
     if (options.silent) {
-      applyDevices(await api.discoverDevices());
+      const list = await api.discoverDevices();
+      applyDevices(list);
     } else {
       const list = await run(() => api.discoverDevices());
       if (list) applyDevices(list);
     }
   } catch (e) {
+    if (String(e).includes("重新登录") && !busy.value) {
+      loggedIn.value = (await api.hasSession().catch(() => false));
+    }
     if (!options.silent) {
       error.value = typeof e === "string" ? e : String(e);
     }
@@ -476,13 +492,43 @@ function onWindowFocus() {
 
 async function connectWireless() {
   const found = await run(() => api.connectWireless(wirelessAddress.value.trim()));
-  if (found) {
+  if (found && authorized.value) {
     selectDevice(found);
+    writeStored("yopu.wireless", JSON.stringify({ address: found.target, device: await deviceDigest(found.udid) }));
     await refreshDevices();
   }
 }
 
+let connectionEpoch = 0;
+watch(authorized, async active => {
+  const epoch = ++connectionEpoch;
+  invalidateDeviceTarget();
+  devices.value = [];
+  if (!active) {
+    if (view.value === "apps") home();
+    return;
+  }
+  awaitingDeviceChoice = false;
+  try {
+    const last = JSON.parse(readStored("yopu.wireless") || "null");
+    if (!last || typeof last.address !== "string" || !/^[a-f0-9]{64}$/.test(last.device)) return;
+    wirelessAddress.value = last.address;
+    awaitingDeviceChoice = true;
+    const found = await api.connectWireless(last.address);
+    const digest = await deviceDigest(found.udid);
+    if (epoch !== connectionEpoch || !authorized.value || !awaitingDeviceChoice || device.value) return;
+    if (digest === last.device && !busy.value) selectDevice(found);
+    else deviceNotice.value = ui("设备已变化，请重新确认。","Device changed. Confirm the connection.");
+  } catch {
+    // The last address may have changed. Leave manual connection and discovery available.
+  }
+});
+
 async function openOauth() {
+  if (authMode.value !== "oauth") {
+    await switchAuthMode("oauth");
+    if (serviceAccountActive.value) return;
+  }
   oauthWaiting.value = false;
   const result = await run(() => api.openOauthPage());
   if (!result) return;
@@ -491,6 +537,7 @@ async function openOauth() {
 }
 
 function applyOauthConfig(config: OAuthConfigView) {
+  ideLogin.value = config.clientId?.startsWith("deveco.") ?? false;
   oauthConfigured.value = config.configured;
   oauthSource.value = config.source;
   oauthClientId.value = config.clientId ?? "";
@@ -664,16 +711,18 @@ async function clearImported() {
 }
 
 async function pickHap() {
+  const target = device.value;
+  if (!packageReady.value || !target || busy.value) return;
   const selected = await open({
     multiple: false,
     filters: [{ name: "HAP", extensions: ["hap"] }],
   });
-  if (typeof selected !== "string") return;
+  if (typeof selected !== "string" || target.udid !== device.value?.udid || target.target !== device.value?.target) return;
   await loadPackage(selected);
 }
 
 async function loadPackage(path: string) {
-  if (busy.value) return;
+  if (busy.value || !packageReady.value) return;
   home();
   installMessage.value = "";
   progress.value = null;
@@ -682,7 +731,9 @@ async function loadPackage(path: string) {
     error.value = ui("请选择一个 .hap 安装包", "Choose one .hap file");
     return;
   }
-  hap.value = await run(() => api.parseHap(path));
+  const identity = device.value?.udid;
+  const parsed = await run(() => api.parseHap(path));
+  if (packageReady.value && identity === device.value?.udid) hap.value = parsed;
 }
 
 function showApps() {
@@ -692,6 +743,7 @@ function showApps() {
   void nextTick(() => stageRef.value?.scrollTo({ top: 0 }));
 }
 async function logout() {
+  confirmLogout.value = false;
   if (await run(async () => { await api.logoutOauth(); return true; })) {
     loggedIn.value = false;
     oauthAutoCallback.value = null;
@@ -709,7 +761,7 @@ async function signAndInstall(renew = false, previous?: RecentInstall) {
   progress.value = null;
   const source = signingSource.value === "imported" ? "imported" : authMode.value;
   if (previous && (previous.deviceId !== currentId.value || previous.source !== source || source === "imported")) return;
-  const result = await run(() => api.signAndInstall(target, file.path, file.sha256, renew));
+  const result = await run(() => api.signAndInstall(target, file.path, file.sha256, renew, previous?.accountBinding));
   progress.value = null;
   if (!result) {
     if (error.value.includes("重新登录") && authMode.value === "oauth") loggedIn.value = false;
@@ -719,7 +771,7 @@ async function signAndInstall(renew = false, previous?: RecentInstall) {
   if (result.expiresAt > 0) {
     const deviceId = await deviceDigest(target.udid);
     const others = installs.value.filter(i => i.deviceId !== deviceId || i.file.bundleName !== file.bundleName);
-    remember([{ deviceId, model: target.model, file, source, expiresAt: result.expiresAt }, ...others]);
+    remember([{ deviceId, model: target.model, file: { ...file, path: result.originalPath }, accountBinding: result.accountBinding, source, expiresAt: result.expiresAt }, ...others]);
     if (previous && previous.expiresAt >= result.expiresAt) {
       installMessage.value += ui(" 签名有效期未延长。"," Signature expiry did not extend.");
     }
@@ -779,7 +831,7 @@ onMounted(async () => {
   await refreshSavedImported();
   await refreshDevices({ silent: true });
   unlisteners.push(await getCurrentWindow().onDragDropEvent(({ payload }) => {
-    if (payload.type !== "drop" || busy.value || view.value !== "main") return;
+    if (payload.type !== "drop" || !packageReady.value || busy.value || view.value !== "main") return;
     void loadPackage(payload.paths.length === 1 ? payload.paths[0] : "");
   }));
 });
@@ -817,20 +869,34 @@ onUnmounted(() => {
             <button type="button" class="home-link" :class="{ ghost: view !== 'main' }" @click="home">
               {{ ui("首页","Home") }}
             </button>
-            <button class="home-link" :class="{ ghost: view !== 'apps' }" @click="showApps" :disabled="busy">
+            <button class="home-link" :class="{ ghost: view !== 'apps' }" @click="showApps" :disabled="busy || !authorized">
               {{ ui("我的应用","My apps") }} · {{ installs.length }}
             </button>
-            <div class="account-summary">
-              <strong>{{ signingSource === "imported" ? ui("本地签名","Local signing") : serviceAccountActive ? ui("服务账号","Service account") : ui("华为账号","Huawei ID") }}</strong>
-              <span v-if="authorized" class="small muted">{{ ui("已就绪","Ready") }}</span>
-              <span v-else-if="oauthConfigured" class="small muted">{{ ui("登录后可为账号有权限的应用申请签名。","Sign in to sign apps you manage.") }}</span>
-              <button class="ghost" v-if="loggedIn && !serviceAccountActive && signingSource !== 'imported'" @click="logout" :disabled="busy">{{ ui("退出登录","Sign out") }}</button>
-              <button v-if="!authorized && oauthConfigured" class="secondary" :disabled="busy || oauthWaiting" @click="openOauth">
-                {{ oauthWaiting ? ui("等待授权…","Waiting…") : ui("登录华为账号","Sign in") }}
-              </button>
+            <div v-if="authorized || view !== 'main'" class="account-summary">
+              <div v-if="authorized" class="account-line">
+                <div>
+                  <strong>{{ ui("华为账号","Huawei ID") }}</strong>
+                  <div class="small muted">{{ ui("已登录","Signed in") }}</div>
+                </div>
+                <button type="button" class="ghost exit-action" :title="ui('退出登录','Sign out')"
+                  :aria-label="ui('退出登录','Sign out')" :disabled="busy" @click="confirmLogout = !confirmLogout">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M10 12h11m-5-5 5 5-5 5"/></svg>
+                </button>
+              </div>
+              <div v-if="authorized && confirmLogout" class="logout-check">
+                <span>{{ ui("退出华为账号？","Sign out of Huawei ID?") }}</span>
+                <button class="secondary" @click="confirmLogout = false">{{ ui("取消","Cancel") }}</button>
+                <button :disabled="busy" @click="logout">{{ ui("退出登录","Sign out") }}</button>
+              </div>
+              <template v-else-if="!authorized && oauthConfigured">
+                <button class="account-line ghost" :disabled="busy || oauthWaiting" @click="openOauth">
+                  {{ oauthWaiting ? ui("等待授权…","Waiting…") : ui("登录华为账号","Sign in with Huawei") }}
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+                </button>
+                <span v-if="ideLogin" class="small muted">{{ ideLoginNotice }}</span>
+              </template>
               <template v-else-if="!authorized">
-                <span class="small muted">{{ ui("此版本尚未配置华为登录。可在设置中使用已有签名。","Huawei sign-in is unavailable in this build. Use existing signing files in Settings.") }}</span>
-                <button class="secondary" @click="openSettings('oauth')">{{ t("nav.settings") }}</button>
+                <span class="small muted">{{ ui("此版本暂未开通华为登录，暂时无法安装应用。","Huawei sign-in is unavailable in this build. Installation requires sign-in.") }}</span>
               </template>
             </div>
           </nav>
@@ -870,13 +936,22 @@ onUnmounted(() => {
           <div class="card content-panel">
             <template v-if="view === 'main'">
               <section class="step-content installer">
-                <div class="section-head">
-                  <h2>{{ ui("安装应用","Install apps") }}</h2>
+                <div v-if="!authorized" class="package-picker">
+                  <h2>{{ ui("登录华为账号","Sign in with Huawei ID") }}</h2>
+                  <p class="small muted">{{ ui("登录后连接设备、选择应用，助手会自动检查签名。","Connect a device and choose an app after signing in. Signatures are checked automatically.") }}</p>
+                  <p v-if="ideLogin" class="small muted">{{ ideLoginNotice }}</p>
+                  <button v-if="oauthConfigured" :disabled="busy || oauthWaiting" @click="openOauth">
+                    {{ oauthWaiting ? ui("等待授权…","Waiting for authorization…") : ui("登录华为账号","Sign in") }}
+                  </button>
+                  <p v-else role="status">{{ ui("此版本暂未开通华为登录，暂时无法安装应用。","Huawei sign-in is unavailable in this build.") }}</p>
+                </div>
+                <div v-if="authorized" class="section-head">
+                  <h2>{{ packageReady ? ui("安装应用","Install apps") : ui("选择目标设备","Select a device") }}</h2>
                   <button v-if="device" class="secondary small-action" :disabled="busy" @click="changeDevice = !changeDevice">
                     {{ device.model }} · {{ changeDevice ? ui("收起","Close") : ui("切换","Change") }}
                   </button>
                 </div>
-                <div class="package-picker">
+                <div v-if="packageReady" class="package-picker">
                   <span class="file-mark" aria-hidden="true">HAP</span>
                   <strong>{{ hap ? hap.bundleName : ui("拖入一个 HAP 安装包","Drop a HAP file here") }}</strong>
                   <span class="small muted" v-if="hap">{{ hap.versionName }} · {{ (hap.fileSize / 1048576).toFixed(1) }} MB · {{ hap.deviceTypes.join(" / ") }}</span>
@@ -902,7 +977,7 @@ onUnmounted(() => {
                   </div>
                 </details>
                 </div>
-                <div v-if="!device || changeDevice" class="targets">
+                <div v-if="authorized && (!device || changeDevice)" class="targets">
                   <strong>{{ ui("连接设备","Connect a device") }}</strong>
               <p v-if="deviceNotice" class="alert warn device-notice" role="status">{{ deviceNotice }}</p>
               <ul v-if="devices.length" class="device-list">
@@ -993,8 +1068,8 @@ onUnmounted(() => {
                 </div>
               </div>
                 </div>
-                <p v-if="hap && !authorized" class="small muted">{{ ui("登录或导入已有签名后，可继续安装这个应用。","Sign in or import signing materials to continue.") }}</p>
-                <div v-if="hap && device && authorized" class="install-actions">
+                <p v-if="hap && !authorized" class="small muted">{{ ui("请先登录华为账号。","Sign in with your Huawei ID to continue.") }}</p>
+                <div v-if="hap && device && packageReady" class="install-actions">
                   <button :disabled="busy" @click="signAndInstall()">{{ ui("安装到 ","Install on ") }}{{ device.model }}</button>
 
                 </div>
@@ -1008,7 +1083,7 @@ onUnmounted(() => {
 
             <section v-else-if="view === 'apps'" class="step-content installer">
               <h2>{{ ui("我的应用","My apps") }}</h2>
-              <p class="muted">{{ ui("只显示通过本机安装的记录。保留原安装包，连接原设备即可续签。","Keep the original file and reconnect the same device to renew local installations.") }}</p>
+              <p class="muted">{{ ui("已为新安装的应用保留原包，连接原设备即可续签。","Original files are saved for new installations. Reconnect the device to renew.") }}</p>
               <p v-if="!installs.length">{{ ui("安装成功后，应用会显示在这里。","Installed apps will appear here.") }}</p>
               <p v-if="installMessage" role="status" class="alert ok">{{ installMessage }}</p>
               <div v-if="progress" role="status">{{ progress.message }}</div>
@@ -1020,6 +1095,7 @@ onUnmounted(() => {
                 </span>
                 <div class="install-actions">
                   <button v-if="item.source === 'imported'" class="secondary" @click="openSettings('import')">{{ ui("更新本地签名","Update signing files") }}</button>
+                  <button v-else-if="!item.accountBinding" class="secondary" @click="home">{{ ui("重新选择原包","Select original file") }}</button>
                   <button v-else-if="item.deviceId !== currentId" class="secondary" @click="home">{{ ui("连接原设备","Connect device") }}</button>
                   <button v-else-if="!authorized || item.source !== authMode || signingSource === 'imported'" class="secondary" @click="openSettings('oauth')">{{ ui("检查登录方式","Check account") }}</button>
                   <button v-else :disabled="busy" @click="signAndInstall(true, item)">{{ ui("一键续签","Renew") }}</button>
@@ -1058,13 +1134,6 @@ onUnmounted(() => {
                         </button>
                       </div>
                     </div>
-                  </section>
-
-                  <section class="module">
-                    <div class="module-head">
-                      <h3>{{ t("settings.language") }}</h3>
-                      <p>{{ t("settings.language.desc") }}</p>
-                    </div>
                     <div class="module-row">
                       <span class="row-label">{{ t("settings.language.label") }}</span>
                       <div class="segmented" role="radiogroup" :aria-label="t('settings.language')">
@@ -1079,410 +1148,6 @@ onUnmounted(() => {
                         >
                           {{ option.label }}
                         </button>
-                      </div>
-                    </div>
-                  </section>
-
-                  <section class="module" id="settings-oauth">
-                    <div class="module-head module-head-inline">
-                      <div>
-                        <h3>{{ t("settings.nav.account") }}</h3>
-                        <p>{{ t("settings.oauth.modeDesc") }}</p>
-                      </div>
-                      <span
-                        class="status-pill"
-                        :class="
-                          serviceAccountActive
-                            ? 'ok'
-                            : oauthConfigured
-                              ? 'ok'
-                              : 'warn'
-                        "
-                      >
-                        {{
-                          serviceAccountActive
-                            ? t("settings.serviceAccount.configured")
-                            : oauthConfigured
-                              ? t("settings.oauth.saved")
-                              : t("settings.oauth.unset")
-                        }}
-                      </span>
-                    </div>
-                    <div class="account-form">
-                      <div class="form-field">
-                        <label>{{ t("settings.oauth.mode") }}</label>
-                        <div class="segmented" role="radiogroup" :aria-label="t('settings.oauth.mode')">
-                          <button
-                            type="button"
-                            role="radio"
-                            :aria-checked="authMode === 'service_account'"
-                            :class="{ active: authMode === 'service_account' }"
-                            @click="switchAuthMode('service_account')"
-                          >
-                            {{ t("settings.oauth.modeService") }}
-                          </button>
-                          <button
-                            type="button"
-                            role="radio"
-                            :aria-checked="authMode === 'oauth'"
-                            :class="{ active: authMode === 'oauth' }"
-                            @click="switchAuthMode('oauth')"
-                          >
-                            {{ t("settings.oauth.modeOauth") }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="auth-block">
-                        <div class="compact-head">
-                          <div>
-                            <strong>{{ t("settings.serviceAccount") }}</strong>
-                            <p class="small muted">{{ t("settings.serviceAccount.desc") }}</p>
-                          </div>
-                          <span
-                            class="status-pill"
-                            :class="serviceAccountConfigured ? 'ok' : 'warn'"
-                          >
-                            {{
-                              serviceAccountConfigured
-                                ? t("settings.serviceAccount.configured")
-                                : t("settings.serviceAccount.unset")
-                            }}
-                          </span>
-                        </div>
-                        <p v-if="serviceAccountConfigured" class="small muted">
-                          {{ t("settings.serviceAccount.keyId", { id: serviceAccountKeyId }) }}
-                          ·
-                          {{
-                            t("settings.serviceAccount.subAccount", {
-                              sub: serviceAccountSubAccount,
-                            })
-                          }}
-                        </p>
-                        <div class="form-field">
-                          <label for="sa-json">{{ t("settings.serviceAccount.json") }}</label>
-                          <div class="input-with-btn">
-                            <input
-                              id="sa-json"
-                              v-model="serviceAccountJsonPath"
-                              :placeholder="t('settings.serviceAccount.jsonPlaceholder')"
-                              readonly
-                            />
-                            <button
-                              type="button"
-                              class="secondary"
-                              @click="chooseServiceAccountJson"
-                            >
-                              {{ t("settings.serviceAccount.choose") }}
-                            </button>
-                          </div>
-                        </div>
-                        <div class="form-field">
-                          <label for="sa-app-id">{{ t("settings.serviceAccount.appId") }}</label>
-                          <input
-                            id="sa-app-id"
-                            v-model="serviceAccountAppId"
-                            :placeholder="t('settings.serviceAccount.appIdPlaceholder')"
-                          />
-                        </div>
-                        <div class="module-actions">
-                          <button
-                            type="button"
-                            :disabled="busy || !serviceAccountJsonPath.trim() || !serviceAccountAppId.trim()"
-                            @click="importServiceAccount"
-                          >
-                            {{ t("settings.serviceAccount.import") }}
-                          </button>
-                          <button
-                            type="button"
-                            class="secondary"
-                            :disabled="busy || !serviceAccountConfigured"
-                            @click="clearServiceAccount"
-                          >
-                            {{ t("settings.serviceAccount.clear") }}
-                          </button>
-                          <span v-if="serviceAccountMessage" class="ok small">
-                            {{ serviceAccountMessage }}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                    <div class="account-form">
-                      <div class="form-field">
-                        <label for="oauth-client-id">{{ t("settings.oauth.clientId") }}</label>
-                        <input
-                          id="oauth-client-id"
-                          v-model="oauthClientId"
-                          :disabled="oauthSource === 'env'"
-                          :placeholder="t('settings.oauth.clientIdPlaceholder')"
-                        />
-                      </div>
-                      <div class="form-field">
-                        <label for="oauth-redirect-uri">{{ t("settings.oauth.redirect") }}</label>
-                        <div class="input-with-btn">
-                          <input
-                            id="oauth-redirect-uri"
-                            v-model="oauthRedirectUri"
-                            :disabled="oauthSource === 'env'"
-                            :placeholder="t('settings.oauth.redirectPlaceholder')"
-                          />
-                          <button type="button" class="secondary" @click="copyRedirect">
-                            {{
-                              copiedRedirect
-                                ? t("settings.oauth.copied")
-                                : t("settings.oauth.copy")
-                            }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="form-field">
-                        <label for="oauth-client-secret">
-                          {{ t("settings.oauth.secret") }}
-                          <span v-if="oauthHasSecret" class="status-pill ok">
-                            {{ t("settings.oauth.secretSaved") }}
-                          </span>
-                        </label>
-                        <input
-                          id="oauth-client-secret"
-                          v-model="oauthClientSecret"
-                          type="password"
-                          autocomplete="off"
-                          :disabled="oauthSource === 'env'"
-                          :placeholder="t('settings.oauth.secretPlaceholder')"
-                        />
-                      </div>
-                      <div class="module-actions">
-                        <button
-                          type="button"
-                          :disabled="busy || oauthSource === 'env' || !oauthClientId.trim()"
-                          @click="saveAndOpenOauth"
-                        >
-                          {{ t("settings.oauth.saveAndSignIn") }}
-                        </button>
-                        <button
-                          type="button"
-                          class="secondary"
-                          :disabled="busy || oauthSource === 'env' || !oauthClientId.trim()"
-                          @click="saveOauthConfig()"
-                        >
-                          {{ t("settings.oauth.save") }}
-                        </button>
-                        <button
-                          v-if="oauthHasSecret"
-                          type="button"
-                          class="ghost"
-                          :disabled="busy || oauthSource === 'env'"
-                          @click="saveOauthConfig(true)"
-                        >
-                          {{ t("settings.oauth.secretClear") }}
-                        </button>
-                        <button type="button" class="ghost" @click="openConsole">
-                          {{ t("settings.oauth.openConsole") }}
-                        </button>
-                        <span v-if="oauthSaved" class="ok small">
-                          {{ t("settings.oauth.savedTip") }}
-                        </span>
-                      </div>
-                      <p v-if="oauthSource === 'env'" class="small muted">
-                        {{ t("settings.oauth.envNote") }}
-                      </p>
-                      <details class="mini-details">
-                        <summary>{{ t("settings.oauth.details") }}</summary>
-                        <p>{{ t("settings.oauth.detailsBody") }}</p>
-                      </details>
-                    </div>
-                  </section>
-
-                  <section class="module" id="settings-runtime">
-                    <div class="module-head">
-                      <h3>{{ t("settings.runtime") }}</h3>
-                      <p>{{ t("settings.runtime.desc") }}</p>
-                    </div>
-                    <div class="account-form">
-                      <div class="form-field">
-                        <label for="hdc-path">{{ t("settings.hdc.path") }}</label>
-                        <div class="input-with-btn">
-                          <input
-                            id="hdc-path"
-                            v-model="hdcPathInput"
-                            :placeholder="t('settings.hdc.placeholder')"
-                          />
-                          <button type="button" class="secondary" @click="chooseHdcPath">
-                            {{ t("settings.hdc.choose") }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="module-actions">
-                        <button type="button" :disabled="busy" @click="saveHdcPath(false)">
-                          {{ t("settings.hdc.save") }}
-                        </button>
-                        <button
-                          type="button"
-                          class="secondary"
-                          :disabled="busy"
-                          @click="saveHdcPath(true)"
-                        >
-                          {{ t("settings.hdc.clear") }}
-                        </button>
-                        <span v-if="hdcSaved" class="ok small">{{ t("settings.hdc.saved") }}</span>
-                      </div>
-                      <p v-if="hdcConfig" class="small" :class="hdcConfig.available ? 'ok' : 'muted'">
-                        {{
-                          hdcConfig.available && hdcConfig.effectivePath
-                            ? t("settings.hdc.available", { path: hdcConfig.effectivePath })
-                            : t("settings.hdc.unavailable", { error: hdcConfig.error ?? "" })
-                        }}
-                      </p>
-                    </div>
-                  </section>
-
-                  <section class="module" id="settings-import">
-                <div v-if="signingSource === 'imported'" class="module-actions">
-                  <button
-                    type="button"
-                    class="ghost"
-                    :disabled="busy"
-                    @click="backToOnline"
-                  >
-                    {{ t("step2.backToOnline") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost danger"
-                    :disabled="busy"
-                    @click="clearImported"
-                  >
-                    {{ t("step2.clearImported") }}
-                  </button>
-                </div>
-
-                    <div class="module-head module-head-inline">
-                      <div>
-                        <h3>{{ t("settings.signingImport") }}</h3>
-                        <p>{{ t("settings.signingImport.desc") }}</p>
-                      </div>
-                      <span class="status-pill" :class="signingSource === 'imported' ? 'ok' : 'warn'">
-                        {{
-                          signingSource === "imported"
-                            ? t("settings.nav.importedBadge")
-                            : t("settings.nav.oauthBadge")
-                        }}
-                      </span>
-                    </div>
-                    <div class="account-form">
-                      <p class="small muted">
-                        {{
-                          signingSource === "imported"
-                            ? profileExpiryText
-                              ? t("settings.signingImport.statusImportedExpiry", {
-                                  date: profileExpiryText,
-                                })
-                              : t("settings.signingImport.statusImported")
-                            : t("settings.signingImport.statusOauth")
-                        }}
-                      </p>
-                      <div
-                        v-if="signingSource !== 'imported' && savedImported"
-                        class="saved-import"
-                        data-testid="settings-saved-import"
-                      >
-                        <div class="compact-head">
-                          <div>
-                            <strong>
-                              {{ t("savedImport.title") }}
-                              <span v-if="savedImported.legacy" class="status-pill">
-                                {{ t("savedImport.legacy") }}
-                              </span>
-                            </strong>
-                            <p>{{ savedImportedDetail }}</p>
-                          </div>
-                          <button
-                            type="button"
-                            class="secondary small-action"
-                            :disabled="busy"
-                            data-testid="settings-restore-imported"
-                            @click="restoreSavedImported"
-                          >
-                            {{ t("savedImport.restore") }}
-                          </button>
-                        </div>
-                        <p class="small muted">{{ t("savedImport.note") }}</p>
-                      </div>
-                      <div class="form-field">
-                        <label for="import-p12">{{ t("settings.signingImport.keystore") }}</label>
-                        <div class="input-with-btn">
-                          <input
-                            id="import-p12"
-                            v-model="importKeystorePath"
-                            placeholder=".p12"
-                            readonly
-                          />
-                          <button
-                            type="button"
-                            class="secondary"
-                            @click="chooseImportFile('p12')"
-                          >
-                            {{ t("settings.signingImport.choose") }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="form-field">
-                        <label for="import-cer">{{ t("settings.signingImport.cert") }}</label>
-                        <div class="input-with-btn">
-                          <input
-                            id="import-cer"
-                            v-model="importCertPath"
-                            placeholder=".cer"
-                            readonly
-                          />
-                          <button
-                            type="button"
-                            class="secondary"
-                            @click="chooseImportFile('cer')"
-                          >
-                            {{ t("settings.signingImport.choose") }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="form-field">
-                        <label for="import-p7b">{{ t("settings.signingImport.profile") }}</label>
-                        <div class="input-with-btn">
-                          <input
-                            id="import-p7b"
-                            v-model="importProfilePath"
-                            placeholder=".p7b"
-                            readonly
-                          />
-                          <button
-                            type="button"
-                            class="secondary"
-                            @click="chooseImportFile('p7b')"
-                          >
-                            {{ t("settings.signingImport.choose") }}
-                          </button>
-                        </div>
-                      </div>
-                      <div class="form-field">
-                        <label for="import-alias">{{ t("settings.signingImport.alias") }}</label>
-                        <input
-                          id="import-alias"
-                          v-model="importKeyAlias"
-                          :placeholder="t('settings.signingImport.aliasPlaceholder')"
-                        />
-                      </div>
-                      <div class="form-field">
-                        <label for="import-password">{{ t("settings.signingImport.password") }}</label>
-                        <input
-                          id="import-password"
-                          v-model="importKeyPassword"
-                          type="password"
-                          autocomplete="off"
-                        />
-                      </div>
-                      <div class="module-actions">
-                        <button type="button" :disabled="busy" @click="importSigningMaterials">
-                          {{ t("settings.signingImport.import") }}
-                        </button>
-                        <span v-if="importMessage" class="ok small">{{ importMessage }}</span>
                       </div>
                     </div>
                   </section>
@@ -1512,6 +1177,420 @@ onUnmounted(() => {
                         <dd>{{ t("settings.about.stackValue") }}</dd>
                       </div>
                     </dl>
+                  </section>
+
+                  <section class="module">
+                    <div class="module-head">
+                      <h3>{{ t("settings.about.project") }}</h3>
+                    </div>
+                    <button class="secondary account-line developer-toggle" :aria-expanded="developerOptions"
+                      :disabled="busy || oauthWaiting" @click="developerOptions = !developerOptions">
+                      {{ ui("开发者选项","Developer options") }}
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+                    </button>
+                    <section v-if="developerOptions" class="developer-section" id="settings-oauth">
+                      <div class="module-head module-head-inline">
+                        <div>
+                          <h3>{{ t("settings.nav.account") }}</h3>
+                          <p>{{ t("settings.oauth.modeDesc") }}</p>
+                        </div>
+                        <span
+                          class="status-pill"
+                          :class="
+                            serviceAccountActive
+                              ? 'ok'
+                              : oauthConfigured
+                                ? 'ok'
+                                : 'warn'
+                          "
+                        >
+                          {{
+                            serviceAccountActive
+                              ? t("settings.serviceAccount.configured")
+                              : oauthConfigured
+                                ? t("settings.oauth.saved")
+                                : t("settings.oauth.unset")
+                          }}
+                        </span>
+                      </div>
+                      <div class="account-form">
+                        <div class="form-field">
+                          <label>{{ t("settings.oauth.mode") }}</label>
+                          <div class="segmented" role="radiogroup" :aria-label="t('settings.oauth.mode')">
+                            <button
+                              type="button"
+                              role="radio"
+                              :aria-checked="authMode === 'service_account'"
+                              :class="{ active: authMode === 'service_account' }"
+                              @click="switchAuthMode('service_account')"
+                            >
+                              {{ t("settings.oauth.modeService") }}
+                            </button>
+                            <button
+                              type="button"
+                              role="radio"
+                              :aria-checked="authMode === 'oauth'"
+                              :class="{ active: authMode === 'oauth' }"
+                              @click="switchAuthMode('oauth')"
+                            >
+                              {{ t("settings.oauth.modeOauth") }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="auth-block">
+                          <div class="compact-head">
+                            <div>
+                              <strong>{{ t("settings.serviceAccount") }}</strong>
+                              <p class="small muted">{{ t("settings.serviceAccount.desc") }}</p>
+                            </div>
+                            <span
+                              class="status-pill"
+                              :class="serviceAccountConfigured ? 'ok' : 'warn'"
+                            >
+                              {{
+                                serviceAccountConfigured
+                                  ? t("settings.serviceAccount.configured")
+                                  : t("settings.serviceAccount.unset")
+                              }}
+                            </span>
+                          </div>
+                          <p v-if="serviceAccountConfigured" class="small muted">
+                            {{ t("settings.serviceAccount.keyId", { id: serviceAccountKeyId }) }}
+                            ·
+                            {{
+                              t("settings.serviceAccount.subAccount", {
+                                sub: serviceAccountSubAccount,
+                              })
+                            }}
+                          </p>
+                          <div class="form-field">
+                            <label for="sa-json">{{ t("settings.serviceAccount.json") }}</label>
+                            <div class="input-with-btn">
+                              <input
+                                id="sa-json"
+                                v-model="serviceAccountJsonPath"
+                                :placeholder="t('settings.serviceAccount.jsonPlaceholder')"
+                                readonly
+                              />
+                              <button
+                                type="button"
+                                class="secondary"
+                                @click="chooseServiceAccountJson"
+                              >
+                                {{ t("settings.serviceAccount.choose") }}
+                              </button>
+                            </div>
+                          </div>
+                          <div class="form-field">
+                            <label for="sa-app-id">{{ t("settings.serviceAccount.appId") }}</label>
+                            <input
+                              id="sa-app-id"
+                              v-model="serviceAccountAppId"
+                              :placeholder="t('settings.serviceAccount.appIdPlaceholder')"
+                            />
+                          </div>
+                          <div class="module-actions">
+                            <button
+                              type="button"
+                              :disabled="busy || !serviceAccountJsonPath.trim() || !serviceAccountAppId.trim()"
+                              @click="importServiceAccount"
+                            >
+                              {{ t("settings.serviceAccount.import") }}
+                            </button>
+                            <button
+                              type="button"
+                              class="secondary"
+                              :disabled="busy || !serviceAccountConfigured"
+                              @click="clearServiceAccount"
+                            >
+                              {{ t("settings.serviceAccount.clear") }}
+                            </button>
+                            <span v-if="serviceAccountMessage" class="ok small">
+                              {{ serviceAccountMessage }}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="account-form">
+                        <div class="form-field">
+                          <label for="oauth-client-id">{{ t("settings.oauth.clientId") }}</label>
+                          <input
+                            id="oauth-client-id"
+                            v-model="oauthClientId"
+                            :disabled="oauthSource === 'env'"
+                            :placeholder="t('settings.oauth.clientIdPlaceholder')"
+                          />
+                        </div>
+                        <div class="form-field">
+                          <label for="oauth-redirect-uri">{{ t("settings.oauth.redirect") }}</label>
+                          <div class="input-with-btn">
+                            <input
+                              id="oauth-redirect-uri"
+                              v-model="oauthRedirectUri"
+                              :disabled="oauthSource === 'env'"
+                              :placeholder="t('settings.oauth.redirectPlaceholder')"
+                            />
+                            <button type="button" class="secondary" @click="copyRedirect">
+                              {{
+                                copiedRedirect
+                                  ? t("settings.oauth.copied")
+                                  : t("settings.oauth.copy")
+                              }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="form-field">
+                          <label for="oauth-client-secret">
+                            {{ t("settings.oauth.secret") }}
+                            <span v-if="oauthHasSecret" class="status-pill ok">
+                              {{ t("settings.oauth.secretSaved") }}
+                            </span>
+                          </label>
+                          <input
+                            id="oauth-client-secret"
+                            v-model="oauthClientSecret"
+                            type="password"
+                            autocomplete="off"
+                            :disabled="oauthSource === 'env'"
+                            :placeholder="t('settings.oauth.secretPlaceholder')"
+                          />
+                        </div>
+                        <div class="module-actions">
+                          <button
+                            type="button"
+                            :disabled="busy || oauthSource === 'env' || !oauthClientId.trim()"
+                            @click="saveAndOpenOauth"
+                          >
+                            {{ t("settings.oauth.saveAndSignIn") }}
+                          </button>
+                          <button
+                            type="button"
+                            class="secondary"
+                            :disabled="busy || oauthSource === 'env' || !oauthClientId.trim()"
+                            @click="saveOauthConfig()"
+                          >
+                            {{ t("settings.oauth.save") }}
+                          </button>
+                          <button
+                            v-if="oauthHasSecret"
+                            type="button"
+                            class="ghost"
+                            :disabled="busy || oauthSource === 'env'"
+                            @click="saveOauthConfig(true)"
+                          >
+                            {{ t("settings.oauth.secretClear") }}
+                          </button>
+                          <button type="button" class="ghost" @click="openConsole">
+                            {{ t("settings.oauth.openConsole") }}
+                          </button>
+                          <span v-if="oauthSaved" class="ok small">
+                            {{ t("settings.oauth.savedTip") }}
+                          </span>
+                        </div>
+                        <p v-if="oauthSource === 'env'" class="small muted">
+                          {{ t("settings.oauth.envNote") }}
+                        </p>
+                        <details class="mini-details">
+                          <summary>{{ t("settings.oauth.details") }}</summary>
+                          <p>{{ t("settings.oauth.detailsBody") }}</p>
+                        </details>
+                      </div>
+                    </section>
+
+                    <section v-if="developerOptions" class="developer-section" id="settings-runtime">
+                      <div class="module-head">
+                        <h3>{{ t("settings.runtime") }}</h3>
+                        <p>{{ t("settings.runtime.desc") }}</p>
+                      </div>
+                      <div class="account-form">
+                        <div class="form-field">
+                          <label for="hdc-path">{{ t("settings.hdc.path") }}</label>
+                          <div class="input-with-btn">
+                            <input
+                              id="hdc-path"
+                              v-model="hdcPathInput"
+                              :placeholder="t('settings.hdc.placeholder')"
+                            />
+                            <button type="button" class="secondary" @click="chooseHdcPath">
+                              {{ t("settings.hdc.choose") }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="module-actions">
+                          <button type="button" :disabled="busy" @click="saveHdcPath(false)">
+                            {{ t("settings.hdc.save") }}
+                          </button>
+                          <button
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="saveHdcPath(true)"
+                          >
+                            {{ t("settings.hdc.clear") }}
+                          </button>
+                          <span v-if="hdcSaved" class="ok small">{{ t("settings.hdc.saved") }}</span>
+                        </div>
+                        <p v-if="hdcConfig" class="small" :class="hdcConfig.available ? 'ok' : 'muted'">
+                          {{
+                            hdcConfig.available && hdcConfig.effectivePath
+                              ? t("settings.hdc.available", { path: hdcConfig.effectivePath })
+                              : t("settings.hdc.unavailable", { error: hdcConfig.error ?? "" })
+                          }}
+                        </p>
+                      </div>
+                    </section>
+
+                    <section v-if="developerOptions" class="developer-section" id="settings-import">
+                  <div v-if="signingSource === 'imported'" class="module-actions">
+                    <button
+                      type="button"
+                      class="ghost"
+                      :disabled="busy"
+                      @click="backToOnline"
+                    >
+                      {{ t("step2.backToOnline") }}
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost danger"
+                      :disabled="busy"
+                      @click="clearImported"
+                    >
+                      {{ t("step2.clearImported") }}
+                    </button>
+                  </div>
+
+                      <div class="module-head module-head-inline">
+                        <div>
+                          <h3>{{ t("settings.signingImport") }}</h3>
+                          <p>{{ t("settings.signingImport.desc") }}</p>
+                        </div>
+                        <span class="status-pill" :class="signingSource === 'imported' ? 'ok' : 'warn'">
+                          {{
+                            signingSource === "imported"
+                              ? t("settings.nav.importedBadge")
+                              : t("settings.nav.oauthBadge")
+                          }}
+                        </span>
+                      </div>
+                      <div class="account-form">
+                        <p class="small muted">
+                          {{
+                            signingSource === "imported"
+                              ? profileExpiryText
+                                ? t("settings.signingImport.statusImportedExpiry", {
+                                    date: profileExpiryText,
+                                  })
+                                : t("settings.signingImport.statusImported")
+                              : t("settings.signingImport.statusOauth")
+                          }}
+                        </p>
+                        <div
+                          v-if="signingSource !== 'imported' && savedImported"
+                          class="saved-import"
+                          data-testid="settings-saved-import"
+                        >
+                          <div class="compact-head">
+                            <div>
+                              <strong>
+                                {{ t("savedImport.title") }}
+                                <span v-if="savedImported.legacy" class="status-pill">
+                                  {{ t("savedImport.legacy") }}
+                                </span>
+                              </strong>
+                              <p>{{ savedImportedDetail }}</p>
+                            </div>
+                            <button
+                              type="button"
+                              class="secondary small-action"
+                              :disabled="busy"
+                              data-testid="settings-restore-imported"
+                              @click="restoreSavedImported"
+                            >
+                              {{ t("savedImport.restore") }}
+                            </button>
+                          </div>
+                          <p class="small muted">{{ t("savedImport.note") }}</p>
+                        </div>
+                        <div class="form-field">
+                          <label for="import-p12">{{ t("settings.signingImport.keystore") }}</label>
+                          <div class="input-with-btn">
+                            <input
+                              id="import-p12"
+                              v-model="importKeystorePath"
+                              placeholder=".p12"
+                              readonly
+                            />
+                            <button
+                              type="button"
+                              class="secondary"
+                              @click="chooseImportFile('p12')"
+                            >
+                              {{ t("settings.signingImport.choose") }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="form-field">
+                          <label for="import-cer">{{ t("settings.signingImport.cert") }}</label>
+                          <div class="input-with-btn">
+                            <input
+                              id="import-cer"
+                              v-model="importCertPath"
+                              placeholder=".cer"
+                              readonly
+                            />
+                            <button
+                              type="button"
+                              class="secondary"
+                              @click="chooseImportFile('cer')"
+                            >
+                              {{ t("settings.signingImport.choose") }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="form-field">
+                          <label for="import-p7b">{{ t("settings.signingImport.profile") }}</label>
+                          <div class="input-with-btn">
+                            <input
+                              id="import-p7b"
+                              v-model="importProfilePath"
+                              placeholder=".p7b"
+                              readonly
+                            />
+                            <button
+                              type="button"
+                              class="secondary"
+                              @click="chooseImportFile('p7b')"
+                            >
+                              {{ t("settings.signingImport.choose") }}
+                            </button>
+                          </div>
+                        </div>
+                        <div class="form-field">
+                          <label for="import-alias">{{ t("settings.signingImport.alias") }}</label>
+                          <input
+                            id="import-alias"
+                            v-model="importKeyAlias"
+                            :placeholder="t('settings.signingImport.aliasPlaceholder')"
+                          />
+                        </div>
+                        <div class="form-field">
+                          <label for="import-password">{{ t("settings.signingImport.password") }}</label>
+                          <input
+                            id="import-password"
+                            v-model="importKeyPassword"
+                            type="password"
+                            autocomplete="off"
+                          />
+                        </div>
+                        <div class="module-actions">
+                          <button type="button" :disabled="busy" @click="importSigningMaterials">
+                            {{ t("settings.signingImport.import") }}
+                          </button>
+                          <span v-if="importMessage" class="ok small">{{ importMessage }}</span>
+                        </div>
+                      </div>
+                    </section>
                     <div class="about-links">
                       <button
                         type="button"
@@ -1531,7 +1610,8 @@ onUnmounted(() => {
                       </button>
                     </div>
                     <p class="about-note">
-                      {{ t("settings.about.desc") }} {{ t("settings.about.notices") }}
+                      {{ t("settings.about.desc") }} {{ t("footer.disclaimer") }}
+                      {{ t("settings.about.notices") }}
                     </p>
                   </section>
                 </div>
@@ -1539,7 +1619,7 @@ onUnmounted(() => {
             </template>
           </div>
 
-          <p class="foot">{{ t("footer.disclaimer") }}</p>
+          <p v-if="view !== 'settings'" class="foot">{{ t("footer.disclaimer") }}</p>
         </section>
       </div>
     </main>
@@ -3044,6 +3124,13 @@ footer {
   border-radius: 16px;
   background: var(--panel-inset);
 }
+.developer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid var(--panel-border);
+  padding-top: 12px;
+}
 .module-head {
   display: flex;
   flex-direction: column;
@@ -3680,4 +3767,12 @@ button.about-link:hover:not(:disabled) {
 .install-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .installer .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .installer .connection { margin-top: 0; }
+.account-line { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; text-align:left; }
+.account-line svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+.account-line .exit-action { display:grid; place-items:center; padding:0; width:38px; height:38px; border-radius:50%; color:var(--fg); }
+.account-line .exit-action:hover { color:#db474b; }
+.logout-check { display:flex; flex-wrap:wrap; gap:8px; }
+.logout-check span { width:100%; font-size:13px; }
+.logout-check button { font-size:13px; padding:6px 10px; }
+.developer-toggle[aria-expanded="true"] svg { transform:rotate(90deg); }
 </style>

@@ -14,7 +14,7 @@ use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
 use p256::SecretKey;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -410,8 +410,6 @@ struct CertInfo {
     der: Vec<u8>,
     issuer: Vec<u8>,
     serial: Vec<u8>,
-    /// 叶证书 SubjectPublicKeyInfo 中未压缩 EC 公钥点；用于签名前核对私钥归属。
-    ec_public_key: Option<Vec<u8>>,
 }
 
 fn parse_certificates(data: &[u8]) -> Result<Vec<CertInfo>, String> {
@@ -466,19 +464,10 @@ fn parse_one_cert(der: &[u8]) -> Result<CertInfo, String> {
         .get(idx + 2)
         .filter(|n| n.tag == 0x30)
         .ok_or_else(|| "证书缺少签发者".to_string())?;
-    let ec_public_key = tbs_children
-        .get(idx + 5)
-        .filter(|n| n.tag == 0x30)
-        .and_then(|spki| child_nodes(spki).ok())
-        .and_then(|nodes| nodes.get(1).copied())
-        .filter(|n| n.tag == 0x03 && n.content.first() == Some(&0))
-        .map(|n| n.content[1..].to_vec())
-        .filter(|point| point.len() == 65 && point.first() == Some(&4));
     Ok(CertInfo {
         der: der.to_vec(),
         issuer: issuer.raw.to_vec(),
         serial: serial.raw.to_vec(),
-        ec_public_key,
     })
 }
 
@@ -1590,14 +1579,48 @@ fn compute_data_size(
     }
 }
 
-fn verify_material_binding(certs: &[CertInfo], secret: &SecretKey) -> Result<(), String> {
-    let certificate_key = certs
-        .first()
-        .and_then(|cert| cert.ec_public_key.as_deref())
-        .ok_or_else(|| "签名证书不包含受支持的未压缩 EC 公钥".to_string())?;
-    let private_key = secret.public_key().to_encoded_point(false);
-    if certificate_key != private_key.as_bytes() {
-        return Err("私钥与签名证书公钥不匹配".into());
+/// Select by public key, keeping the remaining chain for CMS emission.
+fn signing_chain(raw: &[u8], secret: &SecretKey) -> Result<Vec<CertInfo>, String> {
+    let spki = secret.public_key().to_public_key_der().map_err(|_| "无法编码签名公钥")?;
+    let hash = format!("{:x}", Sha256::digest(spki.as_bytes()));
+    let selected = crate::portable_verify::select_development_certificate(raw, &hash)
+        .map_err(|_| "私钥与签名证书公钥不匹配，或证书链中存在多个匹配项")?;
+    let mut chain = parse_certificates(raw)?;
+    let index = chain.iter().position(|cert| cert.der == selected).ok_or("签名证书解析失败")?;
+    chain[..=index].rotate_right(1);
+    Ok(chain)
+}
+
+fn check_profile_start(value: &serde_json::Value, now: i64) -> Result<(), String> {
+    let before = value.pointer("/validity/not-before").or_else(|| value.pointer("/validity/notBefore"))
+        .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).ok_or("缺少授权生效时间")?;
+    if before < 0 || (if before > 10_000_000_000 { before / 1000 } else { before }) > now {
+        return Err("调试授权尚未生效，请检查系统时间。".into());
+    }
+    Ok(())
+}
+
+pub fn check_profile_identity(raw: &[u8], leaf: &[u8], target: Option<&str>) -> Result<(), String> {
+    let now = unix_time_now();
+    let profile = validate_signing_profile(raw, now)?;
+    let json = strict_cms_profile_json(&profile).ok_or("无法读取调试授权")?;
+    let value = crate::portable_verify::unique_json(&json)?;
+    check_profile_start(&value, now)?;
+    if value["type"] != "debug" {
+        return Err("请使用调试授权文件。".into());
+    }
+    let pem = value.pointer("/bundle-info/development-certificate")
+        .and_then(|v| v.as_str()).ok_or("调试授权缺少开发证书")?;
+    let embedded = parse_certificates(pem.as_bytes())?;
+    if embedded.len() != 1 || embedded[0].der != leaf {
+        return Err("调试授权与签名证书不匹配，请重新获取。".into());
+    }
+    if let Some(id) = target {
+        if id.is_empty() || value.pointer("/debug-info/device-id-type").and_then(|v| v.as_str()) != Some("udid")
+            || !value.pointer("/debug-info/device-ids").and_then(|v| v.as_array())
+                .is_some_and(|ids| ids.iter().any(|item| item.as_str() == Some(id))) {
+            return Err("调试授权未包含当前设备。".into());
+        }
     }
     Ok(())
 }
@@ -1615,9 +1638,98 @@ pub fn signing_key_spki_sha256(key_path: &str) -> Result<String, String> {
 /// 供 JNI 在申请 Profile / 切换生效版本前检查候选材料；不输出或记录任何私钥内容。
 pub fn verify_material_binding_files(key_path: &str, cert_path: &str) -> Result<(), String> {
     let cert_bytes = fs::read(cert_path).map_err(|e| format!("读取证书失败：{e}"))?;
-    let certs = parse_certificates(&cert_bytes)?;
     let secret = load_secret_key(Path::new(key_path))?;
-    verify_material_binding(&certs, &secret)
+    signing_chain(&cert_bytes, &secret).map(|_| ())
+}
+
+// Check only the ZIP directory, module metadata and bounded signing records.
+// Reading a large HAP in full on a phone just to choose a route can exhaust memory.
+fn read_install_profile(path: &str) -> Result<Option<(Vec<u8>, String)>, String> {
+    let mut file = fs::File::open(path).map_err(|_| "无法打开安装包")?;
+    let mut archive = zip::ZipArchive::new(&mut file).map_err(|_| "无法读取安装包目录")?;
+    let end = archive.central_directory_start();
+    let bundle = archive_bundle_name(&mut archive)?;
+    drop(archive);
+    if end < 32 {
+        return Ok(None);
+    }
+    let invalid = "安装包签名信息损坏，请重新选择文件。";
+    let mut footer = [0u8; 32];
+    file.seek(SeekFrom::Start(end - 32)).map_err(|_| invalid)?;
+    file.read_exact(&mut footer).map_err(|_| invalid)?;
+    let magic = &footer[12..28];
+    let version = u32::from_le_bytes(footer[28..].try_into().unwrap());
+    if magic != HAP_SIG_BLOCK_MAGIC_V2 && magic != HAP_SIG_BLOCK_MAGIC_V3 {
+        return Ok(None);
+    }
+    if !((magic == HAP_SIG_BLOCK_MAGIC_V2 && version == 2) ||
+        (magic == HAP_SIG_BLOCK_MAGIC_V3 && version == 3)) {
+        return Err(invalid.into());
+    }
+    let count = u32::from_le_bytes(footer[..4].try_into().unwrap()) as u64;
+    let size = u64::from_le_bytes(footer[4..12].try_into().unwrap());
+    if count == 0 || count > 64 || size > end || size < 32 + count * 12 {
+        return Err(invalid.into());
+    }
+    let start = end - size;
+    file.seek(SeekFrom::Start(start)).map_err(|_| invalid)?;
+    let mut profile = None;
+    let mut signature = false;
+    let mut ranges = Vec::new();
+    for _ in 0..count {
+        let mut entry = [0u8; 12];
+        file.read_exact(&mut entry).map_err(|_| invalid)?;
+        let kind = u32::from_le_bytes(entry[..4].try_into().unwrap());
+        let length = u32::from_le_bytes(entry[4..8].try_into().unwrap()) as u64;
+        let offset = u32::from_le_bytes(entry[8..].try_into().unwrap()) as u64;
+        if offset < count * 12 || length == 0 || offset + length > size - 32 ||
+            ranges.iter().any(|&(lo, hi)| offset < hi && lo < offset + length) {
+            return Err(invalid.into());
+        }
+        ranges.push((offset, offset + length));
+        if kind == SIGNATURE_SCHEME_V1_BLOCK_ID {
+            if signature { return Err(invalid.into()); }
+            signature = true;
+        }
+        if kind == PROFILE_BLOCK_ID {
+            if length > 4 * 1024 * 1024 || profile.is_some() { return Err(invalid.into()); }
+            profile = Some((offset, length));
+        }
+    }
+    if !signature { return Err(invalid.into()); }
+    let (offset, length) = profile.ok_or(invalid)?;
+    let mut raw = vec![0; length as usize];
+    file.seek(SeekFrom::Start(start + offset)).map_err(|_| invalid)?;
+    file.read_exact(&mut raw).map_err(|_| invalid)?;
+    Ok(Some((raw, bundle)))
+}
+
+/// Route only. The target installer still verifies the actual signature and trust chain.
+/// Never retry a failed or ambiguous install by signing and sending it a second time.
+pub fn use_original_signature(path: &str, udid: &str) -> Result<bool, String> {
+    if udid.trim().is_empty() {
+        return Err("请先确认设备。".into());
+    }
+    let Some((raw, bundle)) = read_install_profile(path)? else {
+        return Ok(false);
+    };
+    let invalid = "无法判断安装包的签名，请重新选择文件。";
+    let profile = raw.as_slice();
+    validate_profile_bundle_name(profile, &bundle)?;
+    let json = strict_cms_profile_json(profile).ok_or(invalid)?;
+    let value = crate::portable_verify::unique_json(&json)?;
+    match value["type"].as_str() {
+        Some("release") => Ok(true),
+        Some("debug") => {
+            let ids = value.pointer("/debug-info/device-ids").and_then(|v| v.as_array()).ok_or(invalid)?;
+            let allowed = value.pointer("/debug-info/device-id-type").and_then(|v| v.as_str()) == Some("udid")
+                && ids.iter().any(|id| id.as_str() == Some(udid));
+            let now = unix_time_now();
+            check_profile_start(&value, now)?;
+            Ok(allowed && profile_expiry_from_normalized(profile).ok_or(invalid)? > now)
+        }
+        _ => Err("无法判断签名类型，未修改原包。".into()),
+    }
 }
 
 fn unix_time_now() -> i64 {
@@ -1683,6 +1795,10 @@ fn profile_bundle_name_from_normalized(profile: &[u8]) -> Result<String, String>
 
 /// JNI/NAPI 共享签名入口的目标应用校验：与 HAP module.json 中实际的 bundleName
 /// 精确相等（区分大小写、空格与全部字符）。这不是官方 Profile 信任链或设备适配验证。
+pub fn check_profile_bundle(raw: &[u8], bundle: &str) -> Result<(), String> {
+    validate_profile_bundle_name(&normalize_profile(raw)?, bundle)
+}
+
 fn validate_profile_bundle_name(profile: &[u8], hap_bundle_name: &str) -> Result<(), String> {
     let provisioned = profile_bundle_name_from_normalized(profile)?;
     if provisioned != hap_bundle_name {
@@ -1781,14 +1897,13 @@ pub fn sign_with_key(
     // Profile 必须为可解析的 CMS 封装且未过期，拒绝明文 JSON、错误页、损坏结构与 0。
     let profile = validate_signing_profile(&profile_raw, unix_time_now())?;
     let cert_bytes = fs::read(cert_path).map_err(|e| format!("读取证书失败：{e}"))?;
-    let certs = parse_certificates(&cert_bytes)?;
-    // 在任何 HAP 输出之前拒绝错配材料；JNI 与 NAPI 共用本入口，不能只依赖申请端校验。
-    verify_material_binding(&certs, &secret)?;
+    let certs = signing_chain(&cert_bytes, &secret)?;
     let owner_id = profile_owner_id(&profile)?;
     // 共享签名器最后防线：从即将签名的 HAP 内存字节解析真实包名，与严格 CMS 内的
     // Profile bundle-name 精确比对。缺失/畸形无法判定目标时同样拒绝，且发生在任何输出之前。
     let hap_bundle_name = hap_bundle_name_from_bytes(&data)?;
     validate_profile_bundle_name(&profile, &hap_bundle_name)?;
+    check_profile_identity(&profile, &certs[0].der, None)?;
 
     let mut entries = parse_zip_entries(&data, &eocd)?;
     if entries.is_empty() {
@@ -1968,13 +2083,18 @@ fn normalize_profile(raw: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub fn hap_bundle_name(hap_path: &str) -> Result<String, String> {
-    let data = fs::read(hap_path).map_err(|e| format!("读取 HAP 失败：{e}"))?;
-    hap_bundle_name_from_bytes(&data)
+    let file = fs::File::open(hap_path).map_err(|e| format!("读取 HAP 失败：{e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("不是有效的 HAP：{e}"))?;
+    archive_bundle_name(&mut archive)
 }
 
 fn hap_bundle_name_from_bytes(data: &[u8]) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data))
         .map_err(|e| format!("不是有效的 HAP：{e}"))?;
+    archive_bundle_name(&mut archive)
+}
+
+fn archive_bundle_name<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Result<String, String> {
     let mut entry = archive
         .by_name("module.json")
         .map_err(|_| "HAP 缺少 module.json".to_string())?;
@@ -2323,6 +2443,68 @@ mod tests {
             .windows(HAP_SIG_BLOCK_MAGIC_V2.len())
             .any(|w| w == HAP_SIG_BLOCK_MAGIC_V2));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sdk_install_route_when_hap_is_supplied() {
+        let Ok(path) = std::env::var("YOPU_TEST_SIGNED_HAP") else { return; };
+        let (raw, _) = read_install_profile(&path).unwrap().unwrap();
+        let json = strict_cms_profile_json(&raw).unwrap();
+        let value = crate::portable_verify::unique_json(&json).unwrap();
+        let id = value["debug-info"]["device-ids"][0].as_str().unwrap();
+        let pem = value["bundle-info"]["development-certificate"].as_str().unwrap();
+        let leaf = parse_certificates(pem.as_bytes()).unwrap();
+        check_profile_identity(&raw, &leaf[0].der, Some(id)).unwrap();
+        assert!(use_original_signature(&path, id).unwrap());
+        assert!(!use_original_signature(&path, "not-the-confirmed-device").unwrap());
+    }
+
+    #[test]
+    fn debug_profile_must_already_be_active() {
+        let now = 1_800_000_000;
+        for scale in [1, 1000] {
+            let profile = serde_json::json!({"validity":{"not-before":now * scale}});
+            assert!(check_profile_start(&profile, now - 1).is_err());
+            assert!(check_profile_start(&profile, now).is_ok());
+        }
+        assert!(check_profile_start(&serde_json::json!({}), now).is_err());
+    }
+
+    #[test]
+    fn chain_selection_and_original_install_route() {
+        let mats = synth();
+        let other = crate::test_materials::build_test_cert_der(&SecretKey::from_slice(&[2; 32]).unwrap());
+        let leaf = fs::read_to_string(&mats.cert_pem).unwrap();
+        let extra = format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            base64::engine::general_purpose::STANDARD.encode(&other));
+        let input = mats.dir.join("input.hap");
+        let output = mats.dir.join("output.hap");
+        synth_unsigned_hap(&input, "com.yopu.test");
+        let path = output.to_str().unwrap();
+        assert!(!use_original_signature(input.to_str().unwrap(), "test-device").unwrap());
+        let sign = || sign_hap(input.to_str().unwrap(), path, mats.key_pem.to_str().unwrap(),
+            mats.cert_pem.to_str().unwrap(), mats.profile_p7b.to_str().unwrap());
+        for chain in [format!("{extra}{leaf}"), format!("{leaf}{extra}")] {
+            fs::write(&mats.cert_pem, chain).unwrap();
+            sign().unwrap();
+            assert!(use_original_signature(path, "test-device").unwrap());
+            assert!(use_original_signature(path, "other-device").unwrap());
+            assert!(!use_original_signature(path, "foreign").unwrap());
+            let mut broken = fs::read(path).unwrap();
+            let cd = find_eocd(&broken).unwrap().cd_offset;
+            broken[cd-32..cd-28].fill(255);
+            fs::write(path, broken).unwrap();
+            assert!(use_original_signature(path, "test-device").is_err());
+        }
+        fs::write(&mats.cert_pem, format!("{leaf}{leaf}")).unwrap();
+        assert!(sign().is_err());
+        let profile = fs::read(&mats.profile_p7b).unwrap();
+        assert!(check_profile_bundle(&profile, "com.wrong.package").is_err());
+        assert!(check_profile_identity(&profile, &other, None).is_err());
+        let cert = parse_certificates(leaf.as_bytes()).unwrap();
+        assert!(check_profile_identity(&profile, &cert[0].der, Some("foreign")).is_err());
+        assert!(check_profile_identity(&profile, &cert[0].der, Some("other-device")).is_ok());
+        fs::remove_dir_all(mats.dir).unwrap();
     }
 
     #[test]

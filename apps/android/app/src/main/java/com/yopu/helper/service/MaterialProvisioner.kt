@@ -36,6 +36,7 @@ interface MaterialCrypto {
     suspend fun generateKeypair(keyPath: String, csrPath: String): String
     suspend fun importP12(p12Path: String, password: String, keyOut: String, certOut: String)
     suspend fun profileExpiry(profilePath: String): Long
+    suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String)
     suspend fun verifyMaterial(keyPath: String, certPath: String)
     suspend fun verifyCandidate(keyPath: String, certPath: String, profilePath: String,
         bundleName: String, udid: String, approvedAcls: List<String>): CandidateProfileProof {
@@ -136,7 +137,8 @@ class MaterialProvisioner(
         try {
             val cachedCertId = cached?.meta?.certId.orEmpty()
             // 账号变更时不得复用旧账号的 key/cert：强制生成新密钥对，避免跨账号材料混用。
-            val samePrincipal = cached != null && cached.meta.principal == snap.principal
+            val samePrincipal = cached != null && cached.meta.principal == snap.principal &&
+                ProvisionPolicy.sameCertificateTeam(cached.meta.appId, snap.appId)
             val reusable = !pendingCertificate.isPending() && samePrincipal && cachedCertId.isNotEmpty() &&
                 cached.files.keyFile.isNonEmptyFile() &&
                 cached.files.csrFile.isNonEmptyFile() &&
@@ -212,6 +214,8 @@ class MaterialProvisioner(
                 verifyStagedBinding(staging)
                 profile.copyTo(File(staging, VERSION_PROFILE_NAME), overwrite = true)
                 if (!File(staging, VERSION_PROFILE_NAME).isNonEmptyFile()) throw IllegalStateException("Profile 复制失败。")
+                crypto.verifyProfile(File(staging, VERSION_KEY_NAME).absolutePath,
+                    File(staging, VERSION_CERT_NAME).absolutePath, File(staging, VERSION_PROFILE_NAME).absolutePath)
                 val expiry = crypto.profileExpiry(File(staging, VERSION_PROFILE_NAME).absolutePath)
                 if (expiry <= 0L) throw IllegalStateException("未能解析 Profile 有效期。")
                 if (expiry <= now()) throw IllegalStateException("导入的 Profile 已过期，请重新生成。")

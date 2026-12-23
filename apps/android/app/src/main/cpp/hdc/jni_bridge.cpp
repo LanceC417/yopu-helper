@@ -26,6 +26,11 @@ extern "C" int yopu_sign_hap(const char* input_hap, const char* output_hap,
                               const char* key_path, const char* cert_path,
                               const char* profile_path, char* error_buffer,
                               size_t error_capacity);
+extern "C" int yopu_hap_install_route(const char* udid, const char* hap_path,
+    unsigned char* output, size_t output_capacity, size_t* output_length,
+    char* error_buffer, size_t error_capacity);
+extern "C" int yopu_sign_verify_profile(const char* profile_path, const char* key_path,
+    const char* cert_path, char* error_buffer, size_t error_capacity);
 extern "C" int yopu_hap_bundle_name(const char* hap_path, unsigned char* output,
                                      size_t output_capacity, size_t* output_length,
                                      char* error_buffer, size_t error_capacity);
@@ -41,6 +46,9 @@ extern "C" int yopu_sign_verify_candidate(const char* key_path, const char* cert
     char* error_buffer, size_t error_capacity);
 extern "C" int yopu_sign_verify_material(const char* key_path, const char* cert_path,
                                           char* error_buffer, size_t error_capacity);
+extern "C" int yopu_ide_step(const char* credential_json, unsigned char* output,
+                                        size_t output_capacity, size_t* output_length,
+                                        char* error_buffer, size_t error_capacity);
 extern "C" int yopu_service_account_jwt(const char* credential_json, unsigned char* output,
                                         size_t output_capacity, size_t* output_length,
                                         char* error_buffer, size_t error_capacity);
@@ -246,6 +254,24 @@ Java_com_yopu_helper_hdc_NativeHdc_hapBundleName(JNIEnv* env, jobject, jstring h
                                 output_length, error);
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yopu_helper_hdc_NativeHdc_installRoute(JNIEnv* env, jobject, jstring hapPath, jstring udid) {
+  UtfString id(env, udid);
+  UtfString hap(env, hapPath);
+  if (!id.chars || hap.chars == nullptr) {
+    ThrowRuntime(env, "参数无效");
+    return nullptr;
+  }
+  std::vector<unsigned char> output(OUTPUT_CAPACITY);
+  size_t output_length = 0;
+  std::array<char, ERROR_CAPACITY> error{};
+  const int result = yopu_hap_install_route(id.chars,
+      hap.chars, output.data(), output.size(), &output_length, error.data(),
+      error.size());
+  return CallStringWithResult(env, "解析 HAP 失败", result, output.data(),
+                                output_length, error);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_yopu_helper_hdc_NativeHdc_oauthStart(JNIEnv* env, jobject, jint port,
                                                jstring callbackPath, jstring expectedState) {
@@ -377,6 +403,43 @@ Java_com_yopu_helper_hdc_NativeHdc_verifyMaterial(JNIEnv* env, jobject,
   return NewJString(env, "");
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yopu_helper_hdc_NativeHdc_verifyProfile(JNIEnv* env, jobject,
+                                                  jstring keyPath, jstring certPath, jstring profilePath) {
+  UtfString profile(env, profilePath);
+  UtfString key(env, keyPath);
+  UtfString cert(env, certPath);
+  if (!profile.chars || key.chars == nullptr || cert.chars == nullptr) {
+    ThrowRuntime(env, "参数无效");
+    return nullptr;
+  }
+  std::array<char, ERROR_CAPACITY> error{};
+  const int result = yopu_sign_verify_profile(profile.chars, key.chars, cert.chars, error.data(),
+                                                error.size());
+  if (result != 0) {
+    ThrowRuntime(env, error[0] != '\0' ? error.data() : "校验私钥与证书失败");
+    return nullptr;
+  }
+  return NewJString(env, "");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_yopu_helper_hdc_NativeHdc_ideStep(JNIEnv* env, jobject,
+                                                      jstring credentialJson) {
+  UtfString json(env, credentialJson);
+  if (json.chars == nullptr) {
+    ThrowRuntime(env, "参数无效");
+    return nullptr;
+  }
+  std::vector<unsigned char> output(OUTPUT_CAPACITY);
+  size_t output_length = 0;
+  std::array<char, ERROR_CAPACITY> error{};
+  const int result = yopu_ide_step(
+      json.chars, output.data(), output.size(), &output_length, error.data(),
+      error.size());
+  return CallStringWithResult(env, "开发工具请求 失败", result,
+                                output.data(), output_length, error);
+}
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_yopu_helper_hdc_NativeHdc_serviceAccountJwt(JNIEnv* env, jobject,
                                                       jstring credentialJson) {

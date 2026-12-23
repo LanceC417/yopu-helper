@@ -123,15 +123,10 @@ function check(ok, label, details = '') { total++; if (!ok) failed++; console.lo
   const stat=fio.statSync;fio.statSync=p=>({...stat(p),size:3*1024*1024*1024});let bounded=false;
   try{await hapApi.hapSha256('/large.hap')}catch{bounded=true}
   check(bounded,'大于2GiB输入先验拒绝');fio.statSync=stat;
-  // Execute the real page direct-install method with the real streaming hash module.
+  // Behavioral direct-install coverage moved to the real SigningService in harmony-signing-behavior-review.
   const pageText=fs.readFileSync(ETS+'pages/Index.ets','utf8');
-  const direct=pageText.slice(pageText.indexOf('  private async directInstall()'),pageText.indexOf('  private async saveRecent('));
-  const directJS=ts.transpileModule('class DirectPage {'+direct+'} exports.DirectPage=DirectPage;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-  const directApi={};new Function('exports','assertHapSha256','resolveInstallTarget','formatString',directJS)(directApi,hapApi.assertHapSha256,()=>({ok:true,target:'selected'}),(_,args)=>args.join(' '));
-  function directPage(){let installs=0;let reads=0;const page=new directApi.DirectPage();Object.assign(page,{busy:false,hapPath:'/direct.hap',hapName:'direct.hap',locale:'zh',address:'selected',connectedEndpoint:'selected',hapDigest:require('node:crypto').createHash('sha256').update('original').digest('hex'),transport:{udid:async()=>{reads++;return 'D1'},install:async()=>{installs++;return 'ok'}},strings:()=>({logInstalling:'install',installDone:'done',logInstallDone:'done',installFailed:'failed'}),log:()=>{},errorText:e=>e.message});fio.files.set('/direct.hap','original');return {page,installs:()=>installs,reads:()=>reads}}
-  const directOK=directPage();await directOK.page.directInstall();check(directOK.installs()===1&&directOK.page.installed===true,'已签包直接安装：真实摘要和同一设备均复核成功才安装');
-  const replaced=directPage();fio.files.set('/direct.hap','replacement');await replaced.page.directInstall();check(replaced.installs()===0&&replaced.page.installed===false,'已签包同路径字节替换在设备/安装前被拒绝');
-  const changedDevice=directPage();let deviceReads=0;changedDevice.page.transport.udid=async()=>++deviceReads<3?'D1':'D2';await changedDevice.page.directInstall();check(changedDevice.installs()===0&&changedDevice.page.installed===false,'直接安装最终设备变化零安装');
+  check(!pageText.includes('transport.install(') && pageText.includes('await signing.signAndInstall('),
+    '首页没有绕过登录和设备检查的独立直装入口');
   // MaterialStore 会话协议（真实模块，页面侧调用序列）
   const mfs = memFs();
   const matApi = load('services/MaterialStore.ets', () => ({ picker: pickerMock([

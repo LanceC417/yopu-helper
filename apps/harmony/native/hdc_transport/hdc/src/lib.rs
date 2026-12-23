@@ -152,7 +152,7 @@ pub fn start(key_root: &Path, port: u16) -> io::Result<u16> {
     };
     match start_on(&address(chosen), chosen) {
         Ok(()) => Ok(chosen),
-        Err(error) if chosen == port => {
+        Err(_error) if chosen == port => {
             // Lost the race for the preferred port; retry on an assigned one.
             let fallback = choose_free_port(0)?;
             tracing::warn!("HDC loopback port {port} became busy, using {fallback}");

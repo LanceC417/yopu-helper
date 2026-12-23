@@ -58,6 +58,10 @@ class Round3RegressionTest {
         override fun getServiceAccountKeyId(): String = saKeyId
         override fun authTokenFingerprint(): String = tokenFingerprint
         override fun getAppId(): String = appId
+        override suspend fun requireHuaweiSession(): String {
+            check(loggedIn)
+            return "test-personal-session"
+        }
         override fun isLoggedIn(): Boolean = loggedIn
         override fun isServiceAccountConfigured(): Boolean = saConfigured
         override suspend fun ensureToken() {}
@@ -145,7 +149,10 @@ class Round3RegressionTest {
             if (!text.startsWith("EXPIRY:")) throw HdcException("无效的 Profile")
             return text.removePrefix("EXPIRY:").toLong()
         }
-        override suspend fun verifyMaterial(keyPath: String, certPath: String) {
+        override suspend fun verifyProfile(keyPath: String, certPath: String, profilePath: String) {
+        check(File(profilePath).isFile)
+    }
+    override suspend fun verifyMaterial(keyPath: String, certPath: String) {
             verifyCalls++
             if (rejectVerify || File(keyPath).readText() == "BAD-KEY" || File(certPath).readText() == "BAD-CERT") {
                 throw HdcException("签名材料校验失败。")
@@ -231,6 +238,27 @@ class Round3RegressionTest {
     }
 
     private fun errorOf(block: suspend () -> Any?): Throwable? = runBlocking { runCatching { block() }.exceptionOrNull() }
+
+    @Test
+    fun signOutBlocksBothOnlineAndImportedMaterialsBeforeAnySideEffect() = runBlocking {
+        for (imported in listOf(false, true)) {
+            val root = root("logged-out-$imported")
+            val auth = FakeAuth()
+            val transport = FakeTransport()
+            val service = SigningService(root, transport, auth, { now })
+            if (imported) importProfile(service, root, "EXPIRY:${now + lifetime}")
+            val before = auth.m.toMap()
+            auth.loggedIn = false
+            assertTrue(runCatching { sign(service) }.isFailure)
+            assertEquals(before, auth.m)
+            assertEquals(0, auth.deviceRegistrations)
+            assertEquals(0, auth.certRequests)
+            assertEquals(0, auth.profileRequests)
+            assertEquals(0, transport.signCalls)
+            assertEquals(0, transport.installCalls)
+            assertFalse(File(root, "install-inputs").exists())
+        }
+    }
 
     @Test
     fun publicRenewEntryRejectsChangedOriginalOrAuthorizationBeforeCloudOrInstall() = runBlocking {

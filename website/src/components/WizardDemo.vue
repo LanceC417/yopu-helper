@@ -3,10 +3,10 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import logoUrl from '../assets/yopu-logo.svg';
 
 const steps = [
-  { n: 1, short: '连接设备', sub: '发现设备，确认 UDID 与系统版本' },
-  { n: 2, short: '准备签名', sub: '配置认证方式或导入本地材料' },
-  { n: 3, short: '选择 HAP', sub: '解析包名、版本、模块与设备类型' },
-  { n: 4, short: '签名安装', sub: '签名、安装，并记录 Profile 到期日' },
+  { n: 1, short: '登录华为账号', sub: '在华为页面确认授权' },
+  { n: 2, short: '连接设备', sub: '确认接收应用的设备' },
+  { n: 3, short: '选择 HAP', sub: '核对应用名称和版本' },
+  { n: 4, short: '安装应用', sub: '自动检查签名并安装' },
 ];
 
 const devices = [
@@ -26,33 +26,18 @@ const devices = [
   },
 ];
 
-const authModes = {
-  service: {
-    signMethod: 'Service Account · 本机签名',
-    note: '使用 AGC 服务账号私有密钥 JSON 与项目 appId，在本机签发 PS256 JWT 调用官方 Connect API。',
-  },
-  oauth: {
-    signMethod: 'OAuth 授权码 · 本机签名',
-    note: '授权在系统浏览器里完成，工具不接触密码；authorization code 通过本机回环回调自动接收。',
-  },
-  imported: {
-    signMethod: '导入的本地材料 · 离线签名',
-    note: '导入 DevEco 生成的 p12 / p7b，无需登录华为账号即可离线签名；桌面端另需 cer 与 keyAlias。',
-  },
-};
-
 const installStages = [
-  '生成密钥与 CSR',
-  '申请调试证书',
-  '申请调试 Profile',
-  '本机签名 HAP',
+  '核对安装包',
+  '确认目标设备',
+  '检查签名',
+  '准备安装',
   '安装到目标设备',
 ];
 
 const step = ref(1);
 const connection = ref('wireless');
 const deviceIndex = ref(0);
-const authMode = ref('service');
+const signedIn = ref(false);
 const phase = ref('idle');
 const progress = ref(0);
 let timer = null;
@@ -63,10 +48,11 @@ const stageIndex = computed(() => {
   return Math.min(installStages.length - 1, Math.floor(progress.value / 20));
 });
 const primaryLabel = computed(() => {
+  if (step.value === 1) return '模拟登录华为账号';
   if (step.value < 4) return '下一步';
   if (phase.value === 'running') return '正在处理…';
   if (phase.value === 'done') return '重新演示';
-  return '签名并安装';
+  return '安装到 ' + currentDevice.value.name;
 });
 
 function stopTimer() {
@@ -77,7 +63,7 @@ function stopTimer() {
 }
 
 function selectStep(n) {
-  if (n === step.value) return;
+  if (n === step.value || (n > 1 && !signedIn.value)) return;
   stopTimer();
   phase.value = 'idle';
   progress.value = 0;
@@ -98,6 +84,12 @@ function runInstall() {
 }
 
 function nextAction() {
+  if (step.value === 1) signedIn.value = true;
+  if (phase.value === 'done') {
+    signedIn.value = false;
+    selectStep(1);
+    return;
+  }
   if (step.value < 4) {
     selectStep(step.value + 1);
     return;
@@ -130,7 +122,7 @@ onBeforeUnmount(stopTimer);
         class="demo-step"
         :class="{ 'is-active': step === item.n }"
         :aria-pressed="step === item.n"
-        @click="selectStep(item.n)"
+        :disabled="!signedIn && item.n > 1" @click="selectStep(item.n)"
       >
         <span class="demo-step__num">0{{ item.n }}</span>
         <span class="demo-step__text">
@@ -139,7 +131,7 @@ onBeforeUnmount(stopTimer);
         </span>
       </button>
       <p class="demo-tip">
-        这是可点击的界面示意。按顺序走完四步，或直接点任意一步查看对应界面。
+        这是本地演示，不会收集账号信息或连接设备。请先模拟登录。
       </p>
     </nav>
 
@@ -190,16 +182,25 @@ onBeforeUnmount(stopTimer);
 
       <div class="window__body">
         <Transition name="panel" mode="out-in">
-          <section v-if="step === 1" key="s1" class="panel" aria-label="第一步：连接设备">
+          <section v-if="step === 1" key="s1" class="panel" aria-label="第一步 登录华为账号">
+            <header class="panel__head">
+              <div><span class="panel__kicker">步骤 01</span><h3>登录华为账号</h3></div>
+              <span class="tag">流程演示</span>
+            </header>
+            <p class="panel__desc">首次使用时，在华为授权页面完成登录。下次打开助手会尝试恢复登录状态。</p>
+            <p class="panel__fine">所有安装方式都需要登录。华为授权页可能显示 DevEco Studio，授权由有谱助手在本机使用。</p>
+          </section>
+
+          <section v-else-if="step === 2" key="s2" class="panel" aria-label="第二步 连接设备">
             <header class="panel__head">
               <div>
-                <span class="panel__kicker">步骤 01</span>
+                <span class="panel__kicker">步骤 02</span>
                 <h3>连接目标设备</h3>
               </div>
               <span class="tag">发现 2 台</span>
             </header>
             <p class="panel__desc">
-              通过 USB 或目标设备“无线调试”页面显示的地址连接，读取 UDID、型号与系统版本。
+              首次连接时，请在目标设备上允许调试。再次打开助手时会尝试连接上次确认的设备。
             </p>
 
             <div class="seg" role="group" aria-label="连接方式">
@@ -258,7 +259,6 @@ onBeforeUnmount(stopTimer);
                 <span class="device__main">
                   <strong>{{ device.name }}</strong>
                   <small>{{ device.os }} · {{ device.mode }}</small>
-                  <em>UDID {{ device.udid }}</em>
                 </span>
                 <span class="device__check" aria-hidden="true">
                   <svg v-if="deviceIndex === index" viewBox="0 0 16 16" width="12" height="12">
@@ -273,101 +273,6 @@ onBeforeUnmount(stopTimer);
                   </svg>
                 </span>
               </button>
-            </div>
-          </section>
-
-          <section v-else-if="step === 2" key="s2" class="panel" aria-label="第二步：准备调试签名">
-            <header class="panel__head">
-              <div>
-                <span class="panel__kicker">步骤 02</span>
-                <h3>准备调试签名</h3>
-              </div>
-              <span class="tag tag--green">签名材料已就绪</span>
-            </header>
-            <p class="panel__desc">
-              用你自己的华为开发者账号申请调试证书与 Profile，或导入 DevEco 生成的本地材料离线签名。
-            </p>
-
-            <div class="auth-tabs" role="group" aria-label="选择认证方式">
-              <button
-                type="button"
-                :class="{ 'is-active': authMode === 'service' }"
-                :aria-pressed="authMode === 'service'"
-                @click="authMode = 'service'"
-              >
-                Service Account
-                <em>推荐</em>
-              </button>
-              <button
-                type="button"
-                :class="{ 'is-active': authMode === 'oauth' }"
-                :aria-pressed="authMode === 'oauth'"
-                @click="authMode = 'oauth'"
-              >
-                OAuth 授权
-              </button>
-              <button
-                type="button"
-                :class="{ 'is-active': authMode === 'imported' }"
-                :aria-pressed="authMode === 'imported'"
-                @click="authMode = 'imported'"
-              >
-                本地材料
-              </button>
-            </div>
-
-            <div class="auth-card">
-              <template v-if="authMode === 'service'">
-                <div class="kv">
-                  <span>appId</span>
-                  <strong>1048 •••• ••••</strong>
-                </div>
-                <div class="kv">
-                  <span>服务账号密钥</span>
-                  <strong>service-account.json <em class="ok">已导入</em></strong>
-                </div>
-              </template>
-              <template v-else-if="authMode === 'oauth'">
-                <div class="kv">
-                  <span>登录方式</span>
-                  <strong>系统浏览器授权 <em class="ok">已登录</em></strong>
-                </div>
-                <div class="kv">
-                  <span>本机回调地址</span>
-                  <strong>127.0.0.1:17840/callback</strong>
-                </div>
-              </template>
-              <template v-else>
-                <div class="kv">
-                  <span>密钥库 / Profile</span>
-                  <strong>debug.p12 · debug.p7b <em class="ok">已导入</em></strong>
-                </div>
-                <div class="kv">
-                  <span>桌面端另需</span>
-                  <strong>debug.cer · keyAlias</strong>
-                </div>
-              </template>
-              <p class="auth-note">{{ authModes[authMode].note }}</p>
-            </div>
-
-            <div class="ready-row">
-              <span class="ready-row__icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="12" height="12">
-                  <path
-                    d="m3.2 8.4 3 3 6.6-6.8"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-              </span>
-              <div class="ready-row__text">
-                <strong>调试证书 + Profile</strong>
-                <small>Profile 有效期至 2027-12-16，以 AGC 返回或文件为准</small>
-              </div>
-              <span class="ready-row__chip">已申请</span>
             </div>
           </section>
 
@@ -422,7 +327,7 @@ onBeforeUnmount(stopTimer);
               </span>
             </header>
             <p class="panel__desc">
-              签名后的 HAP 会通过 hdc 安装到目标设备，并记录 Profile 到期时间，方便到期前提醒续签。
+              助手会检查原签名。需要重新签名时，助手按应用包名和目标设备申请调试授权。
             </p>
 
             <dl class="summary">
@@ -436,7 +341,7 @@ onBeforeUnmount(stopTimer);
               </div>
               <div>
                 <dt>签名方式</dt>
-                <dd>{{ authModes[authMode].signMethod }}</dd>
+                <dd>自动检查，优先保留原签名</dd>
               </div>
             </dl>
 
@@ -455,7 +360,7 @@ onBeforeUnmount(stopTimer);
               </span>
               <div>
                 <strong>准备就绪</strong>
-                <span>点击“签名并安装”，查看从申请材料到安装的完整过程。</span>
+                <span>点击安装，查看助手检查签名和安装应用的过程。</span>
               </div>
             </div>
 
@@ -509,7 +414,7 @@ onBeforeUnmount(stopTimer);
               </span>
               <div>
                 <strong>已安装到 {{ currentDevice.name }}</strong>
-                <p>在目标设备桌面找到「笔记」。Profile 有效期至 2027-12-16，到期前 7 天开始提醒。</p>
+                <p>演示完成。实际安装后，请在目标设备上打开「笔记」。</p>
               </div>
             </div>
           </section>
@@ -526,7 +431,7 @@ onBeforeUnmount(stopTimer);
           上一步
         </button>
         <span class="window__foot-note">
-          {{ step === 4 ? '演示不会连接真实设备' : '点击“下一步”继续体验' }}
+          {{ step === 1 ? '无需输入真实账号' : step === 4 ? '演示不会连接真实设备' : '点击“下一步”继续体验' }}
         </span>
         <button
           type="button"

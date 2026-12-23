@@ -93,12 +93,12 @@ python3 scripts/android-upgrade-behavior-review.py
 ```bash
 npm run harmony:assemble
 # 或
-apps/harmony/hvigorw --mode module -p product=default -p buildMode=debug assembleHap --no-daemon
+apps/harmony/hvigorw --mode module -p product=development -p buildMode=debug assembleHap --no-daemon
 ```
 
 `apps/harmony/hvigorw` 会优先使用 `DEVECO_HOME`，否则自动查找 macOS 的 `/Applications/DevEco-Studio.app/Contents`。ArkTS 与资源构建使用 DevEco 自带的 SDK、Node、JBR 与 hvigor；内置 hdc 原生库由 CMake 调用 Cargo 交叉编译 `apps/harmony/native/hdc_bridge`，首次构建需解析 Rust 依赖。
 
-产物：`apps/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap`
+调试产物：`apps/harmony/entry/build/development/outputs/default/entry-default-unsigned.hap` 或本机签名后的 `entry-default-signed.hap`。正式测试包需为 `default + release` 单独绑定发布 Profile 并执行 assembleApp，不能使用 Debug 签名上传。
 
 SDK 和目标版本见[版本基线](versions.md#harmonyos-端)。版本号使用点分数字字符串，带括号的写法会触发 hvigor 错误 00308018。真机安装需要先用自己的调试证书和 Profile [签名](signing.md)。
 
@@ -115,6 +115,33 @@ cargo test --manifest-path apps/harmony/native/hdc_transport/hdc/Cargo.toml --li
 ```
 
 [测试夹具](../apps/harmony/native/hdc_bridge/src/test_materials.rs)在独立临时目录中生成 P-256 测试密钥、自签证书、PKCS#12 和 CMS Profile，覆盖签名、口令解析、有效期与错误材料处理。固定盐和 IV 仅用于测试可重复性。不要把真实凭据加入仓库。
+
+### 使用本机 SDK 产物验证安装判断
+
+已有调试签名 HAP 时，可用以下命令核对原包中的设备授权和证书。未签名 HAP 用于本地签名测试。通过环境变量传入路径，不会修改原文件或安装到设备。先确认两个文件存在，避免只跑了合成样本。
+
+```bash
+out="$PWD/apps/harmony/entry/build/development/outputs/default"
+bridge=apps/harmony/native/hdc_bridge/Cargo.toml
+test -s "$out/entry-default-signed.hap" && \
+  YOPU_TEST_SIGNED_HAP="$out/entry-default-signed.hap" cargo test --locked --manifest-path "$bridge" --lib install_route
+test -s "$out/entry-default-unsigned.hap" && \
+  YOPU_TEST_UNSIGNED_HAP="$out/entry-default-unsigned.hap" cargo test --locked --manifest-path "$bridge" --lib desktop_key_signs_package
+```
+
+本轮鸿蒙编译清理后 ArkTS 仅剩 SDK 原生库接口验证提示，Rust 传输库正常构建无警告；SDK BiSheng 参数提示保留。平台特定代码按实际目标限定，未对编译器全局关闭诊断。
+
+### 四端联调验收
+
+macOS、Windows、Android、HarmonyOS 分开记录以下结果。默认使用[开发工具登录通道](huawei-access.md)，内置 `1007`。模拟接口不能证明真实账号可获得所需的华为授权。鸿蒙页面入口为 `entry/src/main/ets/pages/Index.ets`，启动和回跳还需验证 `EntryAbility.ets`。
+
+| 场景 | 预期行为 | 现有本地证据与待验项 |
+| --- | --- | --- |
+| 启动、登录和取消 | 登录前提示华为页面可能显示 DevEco Studio。未登录或退出后不能安装，包括原签名包和已导入材料。取消后可重试 | 检查各端首页及服务层。鸿蒙对照 `AuthService.ets`、`startHuaweiLogin` 和 `cancelHuaweiLogin`。授权回跳、切后台和冷启动需实测 |
+| 连接与重连 | 首次授权后尝试重连。相同地址换设备时停止安装 | Rust 连接状态测试。真机更换设备、撤销授权和断网需实测 |
+| 选择包和安装 | 保留适用的原签名。需要重签时只为有权限的应用申请。材料、包或设备变化时终止 | SDK 文件和合成样本验证本地判断。鸿蒙对照 `SigningService.ets` 和原生桥。平台申请、目标系统验签与实际安装需实测 |
+| 我的应用及续签 | 核对原包、设备和账号，签发时间未延长时提示。失败后不覆盖旧可用材料 | 续签绑定和恢复测试。真实过期、重登、跨账号和重试需实测 |
+| 设置与异常提示 | 开发者设置默认收起。检查错误、取消、完成和返回后的按钮状态 | 鸿蒙脚本使用模拟接口。浅深色、键盘、窄窗口、大字体、长列表与系统栏遮挡需在模拟器及真机复核 |
 
 ## CI 与发布
 

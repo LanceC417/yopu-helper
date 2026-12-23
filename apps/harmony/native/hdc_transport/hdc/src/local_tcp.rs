@@ -5,9 +5,11 @@ use hdc_protocol::serializer::{concat_pack, unpack_payload_head, unpack_task_mes
     HdcDeserialize, HdcSerialize, SessionHandShake, HEAD_SIZE};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 static LAST_SCAN: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn read_until(stream: &mut TcpStream, mut bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
@@ -93,6 +95,7 @@ fn connected_batch(ports: &[u16]) -> Vec<(u16, TcpStream)> {
         .ok().map(|stream| (port, stream))).collect()
 }
 
+#[cfg(test)]
 fn scan(ports:impl Iterator<Item=u16>,budget:Duration)->Option<u16>{scan_cancelled(ports,budget,||false)}
 fn scan_cancelled(mut ports:impl Iterator<Item=u16>,budget:Duration,cancelled:impl Fn()->bool)->Option<u16>{
     let deadline = Instant::now() + budget;
@@ -111,7 +114,7 @@ fn scan_cancelled(mut ports:impl Iterator<Item=u16>,budget:Duration,cancelled:im
     None
 }
 
-pub fn discover()->Option<u16>{discover_cancelled(||false)}
+#[cfg(any(target_os = "linux", target_env = "ohos"))]
 pub fn discover_cancelled(cancelled:impl Fn()->bool)->Option<u16>{
     let mut last = LAST_SCAN.lock().ok()?;
     // Commands are serialized too; this prevents frequent foreground/network

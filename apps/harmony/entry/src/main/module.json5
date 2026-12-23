@@ -28,7 +28,7 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
-        "icon": "$media:startIcon",
+        "icon": "$media:launcher_layered",
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:startup_logo",
         "startWindowBackground": "$color:start_window_background",
@@ -41,6 +41,11 @@
             "actions": [
               "ohos.want.action.home"
             ]
+          },
+          {
+            "actions": ["ohos.want.action.viewData"],
+            "entities": ["entity.system.browsable"],
+            "uris": [{ "scheme": "yopuhelper", "host": "auth", "path": "return" }]
           }
         ]
       }
