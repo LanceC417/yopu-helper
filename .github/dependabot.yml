@@ -4,7 +4,7 @@ updates:
     directory: /apps/desktop
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       frontend:
         patterns: ["*"]
@@ -13,7 +13,7 @@ updates:
     directory: /apps/desktop/src-tauri
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     groups:
       rust:
         patterns: ["*"]
@@ -22,4 +22,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
+    groups:
+      workflow-actions:
+        patterns: ["*"]
