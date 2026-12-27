@@ -1,7 +1,5 @@
 # 有谱助手（yopu-helper）
 
-[![CI](https://github.com/LanceC417/yopu-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/LanceC417/yopu-helper/actions/workflows/ci.yml)
-[![Release](https://github.com/LanceC417/yopu-helper/actions/workflows/release.yml/badge.svg)](https://github.com/LanceC417/yopu-helper/actions/workflows/release.yml)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0-only-blue.svg)](LICENSE)
 
 把 HAP 包安装到**别的**鸿蒙设备：一台宿主设备负责发现目标、签名、安装，目标设备只需打开开发者模式与无线调试。
@@ -17,7 +15,7 @@
 | Android | 16（API 36） | `.apk` | [Android](apps/android/README.md) |
 | HarmonyOS | 7（API 26） | `.hap`，首次安装需签名和另一台设备 | [HarmonyOS](apps/harmony/README.md) |
 
-首个公开测试版仍在准备中。可用安装包以 [GitHub Releases](https://github.com/LanceC417/yopu-helper/releases) 为准。
+[官网](https://yhelper.yopu.dev/) · 首个公开测试版仍在准备中。表中列出各平台的目标格式。可用安装包以 [GitHub Releases](https://github.com/LanceC417/yopu-helper/releases) 为准。
 
 ## 快速开始
 
