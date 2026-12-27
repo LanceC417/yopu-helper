@@ -31,12 +31,12 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 dirs = "7"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 base64 = "0.23"
-rand = "0.8"
+rand = "0.10"
 url = "2"
 rsa = { version = "0.9", features = ["sha2", "pem"] }
-sha2 = "0.10"
+sha2 = "0.11"
 yopu_hdc_bridge = { path = "../../harmony/native/hdc_bridge" }
 yopu-hdc-transport = { path = "../../harmony/native/hdc_transport/hdc" }
 libusb1-sys = { version = "0.7", features = ["vendored"] }
 ring = "0.17"
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
