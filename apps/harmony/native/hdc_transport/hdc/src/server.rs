@@ -3715,7 +3715,10 @@ fn extract_haps_from_app(app_path: &str, out_dir: &Path) -> io::Result<Vec<PathB
         let mut entry = archive
             .by_index(i)
             .map_err(|e| Error::new(ErrorKind::InvalidData, format!("Zip entry error: {e}")))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|e| Error::new(ErrorKind::InvalidData, format!("Zip entry name error: {e}")))?
+            .into_owned();
         if name.to_ascii_lowercase().ends_with(".hap") {
             total += entry.size();
             if name.starts_with('/')

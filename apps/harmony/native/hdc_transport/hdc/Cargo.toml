@@ -25,7 +25,7 @@ libc = "0.2"
 rsa = "0.9"
 sha2 = "0.10"
 base64 = "0.22"
-zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
