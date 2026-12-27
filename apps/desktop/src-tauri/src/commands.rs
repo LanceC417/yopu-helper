@@ -883,9 +883,9 @@ fn parse_loopback_callback(redirect_uri: &str) -> Option<LoopbackCallback> {
 }
 
 fn generate_oauth_state() -> String {
-    use rand::distributions::Alphanumeric;
-    use rand::Rng;
-    rand::thread_rng()
+    use rand::distr::Alphanumeric;
+    use rand::RngExt;
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(32)
         .map(char::from)

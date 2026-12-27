@@ -22,8 +22,8 @@ rand = "0.8"
 rusb = "0.9"
 libusb1-sys = "0.7"
 libc = "0.2"
-rsa = "0.9"
-sha2 = "0.10"
+rsa = "0.10"
+getrandom = "0.4"
 base64 = "0.22"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 

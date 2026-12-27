@@ -7,13 +7,12 @@
 use base64::Engine;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pss::SigningKey;
-use rsa::rand_core::OsRng;
-use rsa::signature::{RandomizedSigner, SignatureEncoding};
+use rsa::signature::{SignatureEncoding, Signer};
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::Sha256;
+use rsa::sha2::Sha256;
 
 const DEFAULT_TOKEN_URI: &str = "https://oauth-login.cloud.huawei.com/oauth2/v3/token";
 
@@ -101,7 +100,8 @@ pub fn build_service_account_jwt(json: &str, now: i64) -> Result<String, String>
     let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let signing_input = format!("{}.{}", engine.encode(header), engine.encode(claims));
     let signing_key = SigningKey::<Sha256>::new(key);
-    let signature = signing_key.sign_with_rng(&mut OsRng, signing_input.as_bytes());
+    let signature = signing_key.try_sign(signing_input.as_bytes())
+        .map_err(|_| "JWT 签名失败".to_string())?;
     let sig_b64 = engine.encode(signature.to_bytes());
     Ok(format!("{signing_input}.{sig_b64}"))
 }
@@ -140,11 +140,11 @@ mod ps256_tests {
     use rsa::pkcs8::EncodePrivateKey;
     use rsa::pss::{Signature, VerifyingKey};
     use rsa::signature::Verifier;
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey as RsaPrivateKey;
 
     #[test]
     fn builds_verifiable_ps256_jwt() {
-        let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let credential = serde_json::json!({
             "key_id": "test-key",

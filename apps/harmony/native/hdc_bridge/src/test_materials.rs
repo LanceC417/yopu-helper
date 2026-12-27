@@ -12,7 +12,7 @@ use base64::Engine;
 use cbc::cipher::{block_padding, BlockEncryptMut, KeyIvInit};
 use hmac::{Hmac, Mac};
 use p256::ecdsa::{signature::Signer, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::EncodePrivateKey;
 use p256::SecretKey;
 use sha2::Sha256;
@@ -140,7 +140,7 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
 /// 自签测试证书 DER：结构真实（v3/TBS/有效期/SPKI/真实 ECDSA 签名），
 /// 且满足签名流水线 parse_certificates 的解析要求。
 pub(crate) fn build_test_cert_der(secret: &SecretKey) -> Vec<u8> {
-    let point = secret.public_key().to_encoded_point(false);
+    let point = secret.public_key().to_sec1_point(false);
     let ec_alg = {
         let mut content = der_oid(&[1, 2, 840, 10045, 2, 1]);
         content.extend_from_slice(&der_oid(&[1, 2, 840, 10045, 3, 1, 7]));

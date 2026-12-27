@@ -4,12 +4,12 @@
 
 前置：
 
-- Node.js 20+
+- 建议 Node.js 24，与源码检查一致。使用锁定的 TypeScript 6 和 vue-tsc 3.4.5。升级 TypeScript 大版本前需验证 Vue 类型检查和使用编译器 API 的行为测试。
 - Rust stable
 - Tauri 2 系统依赖（[官方文档](https://v2.tauri.app/start/prerequisites/)）
 
 ```bash
-npm install --prefix apps/desktop
+npm ci --prefix apps/desktop
 npm run desktop:build                 # 仅前端类型检查与构建
 npm run desktop:tauri -- dev          # 开发运行
 npm run desktop:dmg                   # macOS 打包 DMG（固定 Finder 安装布局）

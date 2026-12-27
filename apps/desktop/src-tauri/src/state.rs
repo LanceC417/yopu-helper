@@ -693,9 +693,9 @@ pub fn clear_online_key_password_for(version: &str) -> AppResult<()> {
 /// 生成自动密钥库的随机口令（32 位字母数字）。调用方负责存入钥匙串，
 /// 不得写入配置文件或日志。
 pub fn new_random_password() -> String {
-    use rand::distributions::Alphanumeric;
-    use rand::Rng;
-    rand::thread_rng()
+    use rand::distr::Alphanumeric;
+    use rand::RngExt;
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(32)
         .map(char::from)

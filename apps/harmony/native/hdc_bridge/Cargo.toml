@@ -10,13 +10,13 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 yopu-hdc-transport = { path = "../hdc_transport/hdc" }
 base64 = "0.22"
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8", "getrandom"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 flate2 = "1"
-rsa = { version = "0.9", features = ["sha2", "pem"] }
+rsa = "0.10"
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 block-padding = "0.3"
@@ -31,3 +31,6 @@ codegen-units = 1
 debug = 0
 strip = "debuginfo"
 panic = "unwind"
+
+[dev-dependencies.getrandom]
+version = "0.4"

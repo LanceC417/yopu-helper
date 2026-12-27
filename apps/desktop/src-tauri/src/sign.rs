@@ -190,7 +190,8 @@ impl SignTool {
             let key = if paths.keystore.is_file() {
                 unlock_key(&paths.keystore, key_password)?
             } else {
-                let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+                let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::try_generate()
+                    .map_err(|_| AppError::SignFailed("系统随机源不可用".to_string()))?;
                 save_key(&paths.keystore, key_password, &secret)?;
                 secret
             };
@@ -586,10 +587,7 @@ fn verify_certificate(cert: &Path, entry_spki: &[u8]) -> AppResult<ImportedKeyCh
         Some((issuer, subject)) => issuer == subject,
         None => false,
     };
-    use sha2::Digest;
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(user_spki);
-    let public_key_sha256 = format!("{:x}", hasher.finalize());
+    let public_key_sha256 = sha256_hex(user_spki);
     Ok(ImportedKeyCheck {
         leaf_der: user_der,
         public_key_sha256,
@@ -687,7 +685,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// 证书字节（PEM 或 DER）→ 到期时间 Unix 秒。
@@ -1217,7 +1215,7 @@ mod tests {
     fn protected_key_rejects_corruption_and_wrong_keyring_entry() {
         let path = std::env::temp_dir().join(format!("yopu-{}.key", rand::random::<u64>()));
         let password = crate::state::new_random_password();
-        let secret = p256::SecretKey::random(&mut rand::rngs::OsRng);
+        let secret = <p256::SecretKey as p256::elliptic_curve::Generate>::generate();
         save_key(&path, &password, &secret).unwrap();
         assert!(is_embedded_key(&path).unwrap());
         assert_eq!(

@@ -55,9 +55,17 @@ pub fn parse_hap(path: &str) -> AppResult<HapInfo> {
     use sha2::Digest;
     use std::io::Seek;
     let mut file = std::fs::File::open(p)?;
-    let mut hash=sha2::Sha256::new();
-    std::io::copy(&mut file,&mut hash)?;
-    let sha256=format!("{:x}",hash.finalize());
+    let mut hash = sha2::Sha256::new();
+    let mut block = [0u8; 16 * 1024];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&block[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let sha256 = hex::encode(hash.finalize());
     file.rewind()?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| AppError::InvalidHap(format!("不是有效的 zip/HAP 包（{e}）")))?;

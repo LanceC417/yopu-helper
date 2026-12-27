@@ -9,7 +9,7 @@
 
 use base64::Engine;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
 use p256::SecretKey;
 use sha2::{Digest, Sha256};
@@ -244,7 +244,7 @@ fn load_secret_key(path: &Path) -> Result<SecretKey, String> {
 
 pub fn build_csr_pem(secret: &SecretKey) -> Result<String, String> {
     let signing_key = SigningKey::from(secret);
-    let public = secret.public_key().to_encoded_point(false);
+    let public = secret.public_key().to_sec1_point(false);
     let mut spki_content = Vec::new();
     spki_content.extend_from_slice(&der_tlv(0x30, &{
         let mut alg = Vec::new();

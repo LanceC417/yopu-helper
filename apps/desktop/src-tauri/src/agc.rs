@@ -87,9 +87,9 @@ pub struct OAuthToken {
 
 /// 为一次新的 OAuth 授权创建本地会话标识（256 bit 随机数十六进制）。
 pub fn new_oauth_session_id() -> String {
-    use rand::distributions::Alphanumeric;
-    use rand::Rng;
-    rand::thread_rng()
+    use rand::distr::Alphanumeric;
+    use rand::RngExt;
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(48)
         .map(char::from)

@@ -1,15 +1,15 @@
 //! RSA authentication for HDC USB sessions.
 
 use hdc_protocol::config::{HDC_HOST_DAEMON_BUF_SEPARATOR, RSA_PRIKEY_NAME, RSA_PRIKEY_PATH};
-use rand::rngs::OsRng;
+use getrandom::SysRng;
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey, LineEnding};
 use base64::Engine;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pss::SigningKey;
-use rsa::signature::{RandomizedSigner, SignatureEncoding};
-use sha2::Sha512;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::sha2::Sha512;
+use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use std::io::{self, Error, ErrorKind};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -72,8 +72,7 @@ fn generate_key_pair(
     pub_path: &std::path::Path,
 ) -> io::Result<(RsaPrivateKey, RsaPublicKey)> {
     tracing::info!("Generating new RSA-{} key pair, this may take a few seconds...", RSA_KEY_BITS);
-    let mut rng = OsRng;
-    let private_key = RsaPrivateKey::new(&mut rng, RSA_KEY_BITS).map_err(|e| {
+    let private_key = RsaPrivateKey::new(&mut SysRng, RSA_KEY_BITS).map_err(|e| {
         Error::new(
             ErrorKind::Other,
             format!("RSA key generation failed: {e}"),
@@ -155,15 +154,15 @@ pub fn get_public_key_info() -> io::Result<String> {
 pub fn rsa_sign_challenge(challenge: &str) -> io::Result<String> {
     let (private_key, _) = load_or_generate_keys()?;
     let signing_key = SigningKey::<Sha512>::new(private_key);
-    let mut rng = OsRng;
-    let signature = signing_key.sign_with_rng(&mut rng, challenge.as_bytes());
+    let signature = signing_key.try_sign(challenge.as_bytes())
+        .map_err(|_| Error::other("RSA challenge signing failed"))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(signature.to_bytes().as_ref()))
 }
 
 /// Decrypt the daemon-provided PSK using the host RSA private key (OAEP SHA-256).
 pub fn decrypt_psk(encrypted: &[u8]) -> io::Result<Vec<u8>> {
     let (private_key, _) = load_or_generate_keys()?;
-    let padding = rsa::Oaep::new_with_mgf_hash::<sha2::Sha256, sha2::Sha256>();
+    let padding = rsa::Oaep::<rsa::sha2::Sha256>::new();
     private_key
         .decrypt(padding, encrypted)
         .map_err(|e| Error::new(ErrorKind::InvalidData, format!("RSA decrypt PSK failed: {e}")))
