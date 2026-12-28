@@ -1,10 +1,11 @@
+# Keep the ecosystem list for manual maintenance. Pause scheduled version PRs.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /apps/desktop
     schedule:
       interval: weekly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     groups:
       frontend:
         patterns: ["*"]
@@ -13,7 +14,7 @@ updates:
     directory: /apps/desktop/src-tauri
     schedule:
       interval: weekly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     groups:
       rust:
         patterns: ["*"]
@@ -22,7 +23,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     groups:
       workflow-actions:
         patterns: ["*"]
