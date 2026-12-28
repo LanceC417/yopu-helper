@@ -180,7 +180,7 @@ onBeforeUnmount(() => {
       <div class="mobile-menu__actions">
         <a class="btn btn--primary" href="#download" @click="closeMenu">获取有谱助手</a>
       </div>
-      <p class="mobile-menu__note">开发中 · 暂未开源 · 非华为官方工具</p>
+      <p class="mobile-menu__note">已开源 · 测试版待发布 · 非华为官方工具</p>
     </div>
   </header>
 </template>

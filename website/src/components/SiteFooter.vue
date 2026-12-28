@@ -10,11 +10,12 @@ const columns = [
       { label: '签名链路', href: '#signing' },
       { label: '当前进度', href: '#status' },
       { label: '常见问题', href: '#faq' },
+      { label: 'GitHub 源码', href: 'https://github.com/LanceC417/yopu-helper' },
     ],
   },
   {
     title: '项目状态',
-    notes: ['开发中，内容仅供参考', '暂未开源', '非华为官方工具'],
+    notes: ['开发中，内容仅供参考', 'GPL-3.0-only 开源', '非华为官方工具'],
   },
 ];
 </script>
